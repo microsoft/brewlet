@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	api "github.com/microsoft/brewlet/kubernetes/api/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -20,16 +22,19 @@ func setup(t *testing.T) (*PodMutator, *corev1.Pod) {
 	s := runtime.NewScheme()
 	_ = corev1.AddToScheme(s)
 	_ = api.AddToScheme(s)
+	_ = appsv1.AddToScheme(s)
+	_ = batchv1.AddToScheme(s)
 	digest := "sha256:" + strings.Repeat("a", 64)
 	source := "registry.example.com/runtime@" + digest
-	r := &api.RuntimeImage{ObjectMeta: metav1.ObjectMeta{Name: "python-3.12", UID: "inventory", Generation: 1}, Spec: api.RuntimeImageSpec{Source: api.Source{Image: source}, User: api.User{UID: 1000, GID: 2000}}, Status: api.RuntimeImageStatus{Generation: 7, Digest: digest, SourceImage: source, Conditions: []metav1.Condition{{Type: "Approved", Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
+	r := &api.RuntimeImage{ObjectMeta: metav1.ObjectMeta{Name: "python-3.12", UID: "inventory", Generation: 1}, Spec: api.RuntimeImageSpec{Source: api.Source{Image: source}, User: api.User{UID: 1000, GID: 2000}}, Status: api.RuntimeImageStatus{Generation: 7, Digest: digest, SourceImage: source, History: []api.GenerationRecord{{Generation: 7, Digest: digest, SourceImage: source}}, Conditions: []metav1.Condition{{Type: "Approved", Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
 	p := &api.NodeProfile{ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "profile"}, Spec: api.NodeProfileSpec{NodePool: api.NodePool{Names: []string{"web"}, Key: "agentpool"}, RuntimeImages: []api.RuntimeEntry{{ID: r.Name, Install: "OnDemand"}}}}
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(r, p).Build()
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
 		"runtime-image.brewlet.sh/app": r.Name, "runtime-image.brewlet.sh/init": r.Name,
 		"runtime-image.brewlet.sh/debug": r.Name, "brewlet.sh/artifact-ref": "untrusted",
+		"runtime-generation.brewlet.sh/python-3.12": `{"id":"python-3.12","inventoryUID":"inventory","generation":7,"digest":"` + digest + `"}`,
 	}}, Spec: corev1.PodSpec{RuntimeClassName: ptr("brewlet"), Containers: []corev1.Container{{Name: "app", Image: "registry.example.com/app@" + digest}}, InitContainers: []corev1.Container{{Name: "init", Image: "registry.example.com/init@" + digest}}, EphemeralContainers: []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "debug", Image: "registry.example.com/debug@" + digest}}}}}
-	return &PodMutator{Reader: c}, pod
+	return &PodMutator{Reader: c, Writer: c}, pod
 }
 func TestZeroNodeAndAllContainers(t *testing.T) {
 	m, p := setup(t)
@@ -230,12 +235,6 @@ func TestSecurityAndSelectionDenials(t *testing.T) {
 		"equal toleration": {func(p *corev1.Pod) {
 			p.Spec.Tolerations = []corev1.Toleration{{Key: api.StartupTaint, Value: "provisioning"}}
 		}, "StartupTaintTolerationNotSupported"},
-		"old barrier": {func(p *corev1.Pod) {
-			p.Annotations["runtime-generation.brewlet.sh/python-3.12"] = `{"id":"python-3.12","inventoryUID":"old","generation":7}`
-		}, "RuntimeImageEpochMismatch"},
-		"malformed barrier": {func(p *corev1.Pod) {
-			p.Annotations["runtime-generation.brewlet.sh/python-3.12"] = `{"id":"python-3.12","inventoryUID":"inventory","generation":0}`
-		}, "InvalidRuntimeGeneration"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -244,33 +243,6 @@ func TestSecurityAndSelectionDenials(t *testing.T) {
 			_, err := m.Mutate(context.Background(), p)
 			if err == nil || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("want %s, got %v", tc.reason, err)
-			}
-		})
-	}
-}
-
-func TestAdmissionRejectsAmbiguousGenerationBarriersLikeShim(t *testing.T) {
-	for _, raw := range []string{
-		``,
-		`{"id":"foreign","id":"python-3.12","inventoryUID":"inventory","generation":7}`,
-		`{"id":"python-3.12","inventoryUID":"old","inventoryUID":"inventory","generation":7}`,
-		`{"id":"python-3.12","inventoryUID":"inventory","generation":99,"generation":7}`,
-		`{"id":"python-3.12","inventoryUID":"inventory","generation":99,"generat\u0069on":7}`,
-		`{"id":"python-3.12","inventoryUID":"inventory","generation":7.0}`,
-		`{"id":"python-3.12","inventoryUID":"inventory","generation":7e0}`,
-		`{"id":"python-3.12","inventoryUID":"inventory","generation":null}`,
-		`{"id":"python-3.12","inventoryUID":"inventory","generation":9223372036854775808}`,
-	} {
-		t.Run(raw, func(t *testing.T) {
-			m, pod := setup(t)
-			pod.Annotations["runtime-generation.brewlet.sh/python-3.12"] = raw
-			before := pod.DeepCopy()
-			if _, err := m.Mutate(context.Background(), pod); err == nil ||
-				!strings.HasPrefix(err.Error(), "InvalidRuntimeGeneration") {
-				t.Fatalf("ambiguous barrier did not fail with shim reason: %v", err)
-			}
-			if !reflect.DeepEqual(pod, before) {
-				t.Fatal("invalid barrier mutated the Pod")
 			}
 		})
 	}

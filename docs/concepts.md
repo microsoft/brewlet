@@ -62,8 +62,9 @@ New task:              lease B --------------> normal drain
 Old root:  retained until task, Exec and mount references are gone
 ```
 
-Opted-in native controllers may receive a minimum-generation barrier and a
-template update. A patched template is not proof of completed remediation.
+Admission pins each workload revision to one runtime generation. Opted-in
+native controllers may receive a rollout-trigger template update after a
+rotation, which creates a new revision pinned to the new generation. A patched template is not proof of completed remediation.
 See [rotation and cleanup](operations.md).
 
 ## Boundaries

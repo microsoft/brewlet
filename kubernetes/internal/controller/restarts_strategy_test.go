@@ -16,22 +16,22 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
-func TestRestartBarrierRejectsAmbiguousMembersWithoutLoweringThem(t *testing.T) {
+func TestRolloutTriggerRejectsAmbiguousMembersWithoutLoweringThem(t *testing.T) {
 	for _, raw := range []string{
 		`{"id":"foreign","id":"runtime","inventoryUID":"epoch","generation":7}`,
 		`{"id":"runtime","inventoryUID":"old","inventoryUID":"epoch","generation":7}`,
 		`{"id":"runtime","inventoryUID":"epoch","generation":99,"generation":7}`,
 		`{"id":"runtime","inventoryUID":"epoch","generation":99,"generat\u0069on":7}`,
 	} {
-		if _, err := barrierValue(raw, "runtime", "epoch"); err == nil ||
+		if _, err := rolloutValue(raw, "runtime", "epoch"); err == nil ||
 			!strings.HasPrefix(err.Error(), "InvalidRuntimeGeneration") {
-			t.Fatalf("ambiguous barrier was interpreted as a normal rotation: %s: %v", raw, err)
+			t.Fatalf("ambiguous rollout trigger was interpreted as a normal rotation: %s: %v", raw, err)
 		}
 	}
-	barrier, err := barrierValue(`{"id":"runtime","inventoryUID":"epoch","generation":9007199254740993}`,
+	trigger, err := rolloutValue(`{"id":"runtime","inventoryUID":"epoch","generation":9007199254740993}`,
 		"runtime", "epoch")
-	if err != nil || barrier.Generation != 9007199254740993 {
-		t.Fatal("restart barrier rounded exact generation", barrier, err)
+	if err != nil || trigger.Generation != 9007199254740993 {
+		t.Fatal("rollout trigger rounded exact generation", trigger, err)
 	}
 }
 
@@ -43,7 +43,8 @@ func TestRestartBlockersRetainNeverStartedRuntimeFailureDuringBackoff(t *testing
 				LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
 					Reason: "StartError", ExitCode: 128, StartedAt: metav1.NewTime(time.Unix(0, 0)),
 					Message: "failed to create task: RuntimeImageInstalling: example"}}}
-			pod := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "blocked", Namespace: "apps", UID: "pod-one", Annotations: map[string]string{"runtime-image.brewlet.sh/app": "python-3.12"}},
+			pod := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "blocked", Namespace: "apps", UID: "pod-one", Annotations: map[string]string{"runtime-image.brewlet.sh/app": "python-3.12",
+				"runtime-generation.brewlet.sh/python-3.12": `{"id":"python-3.12","inventoryUID":"epoch","generation":2,"digest":"sha256:` + strings.Repeat("a", 64) + `"}`}},
 				Spec: corev1.PodSpec{NodeName: "cold-node"}, Status: corev1.PodStatus{Phase: corev1.PodPending}}
 			switch role {
 			case "main":
@@ -53,11 +54,11 @@ func TestRestartBlockersRetainNeverStartedRuntimeFailureDuringBackoff(t *testing
 			case "ephemeral":
 				pod.Status.EphemeralContainerStatuses = []corev1.ContainerStatus{status}
 			}
-			image := &api.RuntimeImage{ObjectMeta: metav1.ObjectMeta{Name: "python-3.12"}, Status: api.RuntimeImageStatus{Generation: 2}}
+			image := &api.RuntimeImage{ObjectMeta: metav1.ObjectMeta{Name: "python-3.12", UID: "epoch"}, Status: api.RuntimeImageStatus{Generation: 2}}
 			blocked := restartBlockers([]corev1.Pod{pod}, image)
 			if len(blocked) != 1 || blocked[0].Reason != "RuntimeImageInstalling" ||
 				blocked[0].UID != pod.UID || blocked[0].Node != "cold-node" ||
-				blocked[0].MinimumGeneration != 2 {
+				blocked[0].PinnedGeneration != 2 {
 				t.Fatalf("real Create backoff lost runtime blocker: %+v", blocked)
 			}
 		})
@@ -89,7 +90,7 @@ func TestRestartBlockersIgnoreStaleFailureAfterRealExecution(t *testing.T) {
 	}
 }
 
-func TestRestartOnDeletePausedPartitionedHaveBarrierWithoutSlot(t *testing.T) {
+func TestRestartOnDeletePausedPartitionedHaveTriggerWithoutSlot(t *testing.T) {
 	for _, mode := range []string{"daemon-ondelete", "stateful-ondelete", "partitioned", "paused"} {
 		t.Run(mode, func(t *testing.T) {
 			f := restartSetup(t)
@@ -151,8 +152,8 @@ func TestRestartOnDeletePausedPartitionedHaveBarrierWithoutSlot(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if fresh.template.Annotations[runtimeworkload.RuntimeGenerationAnnotation(f.image.Name)] == "" {
-				t.Fatal("non-actionable controller did not receive barrier")
+			if fresh.template.Annotations[runtimeworkload.RuntimeRolloutAnnotation(f.image.Name)] == "" {
+				t.Fatal("non-actionable controller did not receive rollout trigger")
 			}
 			if strings.Contains(mode, "ondelete") && !fresh.onDelete || mode == "paused" && fresh.deferred == "" || mode == "partitioned" && fresh.deferred == "" {
 				t.Fatal("controller update strategy changed")

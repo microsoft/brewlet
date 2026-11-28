@@ -27,6 +27,13 @@ rules:
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get, list, watch]
+  # Runtime generation pins are persisted on the workload revision (§7.3).
+  - apiGroups: [apps]
+    resources: [replicasets, controllerrevisions]
+    verbs: [get, patch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -97,9 +104,14 @@ metadata: {name: {{ .Release.Name }}-brewlet-pods}
 webhooks:
   - name: pods.brewlet.sh
     admissionReviewVersions: [v1]
-    sideEffects: None
-    failurePolicy: Ignore
+    # Admission persists the runtime generation pin on the workload revision,
+    # and a Brewlet Pod cannot start without one: fail closed.
+    sideEffects: NoneOnDryRun
+    failurePolicy: Fail
     reinvocationPolicy: IfNeeded
+    matchConditions:
+      - name: brewlet-runtime-class
+        expression: has(object.spec.runtimeClassName) && object.spec.runtimeClassName == 'brewlet'
     timeoutSeconds: 5
     clientConfig:
       caBundle: {{ $bundle }}

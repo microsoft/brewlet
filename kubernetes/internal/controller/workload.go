@@ -8,6 +8,7 @@ import (
 	"time"
 
 	api "github.com/microsoft/brewlet/kubernetes/api/v1alpha1"
+	"github.com/microsoft/brewlet/pkg/node"
 	runtimeworkload "github.com/microsoft/brewlet/pkg/workload"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -243,6 +244,10 @@ func podOnOlderGeneration(p corev1.Pod, im *api.RuntimeImage, now time.Time) boo
 	if p.Status.Phase != corev1.PodRunning {
 		return false
 	}
+	if pinned := podPin(p, im); pinned > 0 {
+		latest, ok := im.LatestGeneration()
+		return ok && pinned < latest.Generation
+	}
 	for _, o := range im.Status.TaskObservations {
 		if slices.ContainsFunc(o.Bindings, func(b api.RuntimeTaskBinding) bool { return b.PodUID == p.UID }) {
 			return true
@@ -307,7 +312,7 @@ func restartBlockers(pods []corev1.Pod, im *api.RuntimeImage) []api.RestartBlock
 				message += " " + s.State.Waiting.Reason + " " + s.State.Waiting.Message
 				message += " " + neverStartedFailure(s.LastTerminationState.Terminated)
 			}
-			for _, code := range []string{"RuntimeImageInstalling", "RuntimeImageUpdating", "RuntimeImageEpochMismatch", "RuntimeImageAuthorizationExpired", "RuntimeImageRevoked"} {
+			for _, code := range []string{"RuntimeImageInstalling", "RuntimeImageUpdating", "RuntimeImageEpochMismatch", "RuntimeImageAuthorizationExpired", "RuntimeImageRevoked", "RuntimeGenerationUnavailable", "RuntimeGenerationPinMissing"} {
 				if strings.Contains(message, code) {
 					reason = code
 					break
@@ -323,8 +328,18 @@ func restartBlockers(pods []corev1.Pod, im *api.RuntimeImage) []api.RestartBlock
 			}
 		}
 		if reason != "" {
-			blocked = append(blocked, api.RestartBlockedPod{Name: p.Name, Namespace: p.Namespace, UID: p.UID, Node: p.Spec.NodeName, Reason: reason, MinimumGeneration: im.Status.Generation})
+			blocked = append(blocked, api.RestartBlockedPod{Name: p.Name, Namespace: p.Namespace, UID: p.UID, Node: p.Spec.NodeName, Reason: reason, PinnedGeneration: podPin(p, im)})
 		}
 	}
 	return blocked
+}
+
+// podPin returns the generation admission pinned p to for im, or 0 when the
+// Pod carries no valid pin for this epoch.
+func podPin(p corev1.Pod, im *api.RuntimeImage) int64 {
+	pin, err := node.ParsePin(p.Annotations[runtimeworkload.RuntimeGenerationAnnotation(im.Name)], im.Name)
+	if err != nil || pin.InventoryUID != string(im.UID) {
+		return 0
+	}
+	return pin.Generation
 }

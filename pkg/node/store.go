@@ -175,7 +175,7 @@ func (s *Store) auth(id string, now time.Time) (Authorization, error) {
 	if err := s.read(filepath.Join(dir, "authorization.json"), &a); err != nil {
 		return a, err
 	}
-	if a.ID != id || !uidPattern.MatchString(a.InventoryUID) || a.Generation < 1 || !digestPattern.MatchString(a.Digest) {
+	if a.ID != id || !uidPattern.MatchString(a.InventoryUID) || a.Generation < 1 || !digestPattern.MatchString(a.Digest) || !a.validGenerations() {
 		return a, fmt.Errorf("invalid runtime authorization")
 	}
 	if a.Revoked {
@@ -198,7 +198,8 @@ func (s *Store) WriteAuthorization(ctx context.Context, a Authorization) error {
 	if !uidPattern.MatchString(a.InventoryUID) || a.Generation < 1 || !digestPattern.MatchString(a.Digest) ||
 		!uidPattern.MatchString(a.ProfileUID) || a.ProfileGeneration < 1 ||
 		(a.Install != "Eager" && a.Install != "OnDemand") ||
-		(a.State != "available" && a.State != "installing" && a.State != "ready" && a.State != "failed") {
+		(a.State != "available" && a.State != "installing" && a.State != "ready" && a.State != "failed") ||
+		!a.validGenerations() {
 		return fmt.Errorf("invalid authorization")
 	}
 	dir := filepath.Join(s.Root, a.ID)
@@ -216,8 +217,21 @@ func (s *Store) WriteAuthorization(ctx context.Context, a Authorization) error {
 		if previous.ProfileGeneration > a.ProfileGeneration {
 			return failure("ownership-fence-failed", "stale profile generation")
 		}
-		if previous.InventoryUID == a.InventoryUID && (previous.Generation > a.Generation || (previous.Generation == a.Generation && previous.Digest != a.Digest)) {
-			return fmt.Errorf("runtime authorization generation regression or identity reuse")
+		if previous.InventoryUID == a.InventoryUID {
+			if previous.Generation > a.Generation || (previous.Generation == a.Generation && previous.Digest != a.Digest) {
+				return fmt.Errorf("runtime authorization generation regression or identity reuse")
+			}
+			// Revocation is permanent within an epoch.
+			for _, g := range previous.RevokedGenerations {
+				if !a.GenerationRevoked(g) {
+					return failure("RuntimeImageRevoked", fmt.Sprintf("%s generation %d cannot be reauthorized", a.ID, g))
+				}
+			}
+			for _, g := range append([]AuthorizedGeneration{{Generation: previous.Generation, Digest: previous.Digest}}, previous.Generations...) {
+				if digest, ok := a.Authorizes(g.Generation); ok && digest != g.Digest {
+					return fmt.Errorf("runtime authorization generation identity reuse")
+				}
+			}
 		}
 	} else if !os.IsNotExist(err) {
 		return err
@@ -226,26 +240,45 @@ func (s *Store) WriteAuthorization(ctx context.Context, a Authorization) error {
 }
 
 func (s *Store) current(id string, a Authorization) (Metadata, string, error) {
-	var m Metadata
 	base := filepath.Join(s.Root, id)
 	target, err := os.Readlink(filepath.Join(base, "current"))
 	if err != nil {
-		return m, "", err
+		return Metadata{}, "", err
 	}
 	parts := strings.Split(target, "/")
 	if len(parts) != 2 || !uidPattern.MatchString(parts[0]) {
-		return m, "", fmt.Errorf("unsafe current pointer")
+		return Metadata{}, "", fmt.Errorf("unsafe current pointer")
 	}
 	gen, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil || gen < 1 || strconv.FormatInt(gen, 10) != parts[1] {
-		return m, "", fmt.Errorf("invalid generation path")
+		return Metadata{}, "", fmt.Errorf("invalid generation path")
 	}
-	for _, dir := range []string{filepath.Join(base, parts[0]), filepath.Join(base, target)} {
-		if err := s.trusted(dir, true); err != nil {
+	// The current pointer may trail the authorized target while a newer
+	// generation installs; it is never usable once revoked.
+	return s.generation(id, a, parts[0], gen, false)
+}
+
+// generation reads one exact installed generation and verifies it against the
+// local authorization. A missing directory reports os.ErrNotExist.
+func (s *Store) generation(id string, a Authorization, epoch string, gen int64, exact bool) (Metadata, string, error) {
+	var m Metadata
+	base := filepath.Join(s.Root, id)
+	if epoch != a.InventoryUID {
+		return m, "", failure("RuntimeImageEpochMismatch", id)
+	}
+	digest, ok := a.Authorizes(gen)
+	if a.GenerationRevoked(gen) {
+		return m, "", failure("RuntimeImageRevoked", fmt.Sprintf("%s generation %d", id, gen))
+	}
+	if !ok && (exact || gen > a.Generation) {
+		return m, "", fmt.Errorf("runtime generation is not authorized")
+	}
+	dir := filepath.Join(base, epoch, strconv.FormatInt(gen, 10))
+	for _, d := range []string{filepath.Join(base, epoch), dir} {
+		if err := s.trusted(d, true); err != nil {
 			return m, "", err
 		}
 	}
-	dir := filepath.Join(base, target)
 	if err := s.read(filepath.Join(dir, "metadata.json"), &m); err != nil {
 		return m, "", err
 	}
@@ -255,13 +288,10 @@ func (s *Store) current(id string, a Authorization) (Metadata, string, error) {
 	if m.ValidatedAt.IsZero() {
 		return m, "", fmt.Errorf("runtime validation receipt missing")
 	}
-	if m.ID != id || m.InventoryUID != parts[0] || m.Generation != gen {
+	if m.ID != id || m.InventoryUID != epoch || m.Generation != gen {
 		return m, "", fmt.Errorf("metadata path mismatch")
 	}
-	if m.InventoryUID != a.InventoryUID {
-		return m, "", failure("RuntimeImageEpochMismatch", id)
-	}
-	if m.Generation > a.Generation || (m.Generation == a.Generation && m.SourceDigest != a.Digest) {
+	if ok && m.SourceDigest != digest {
 		return m, "", fmt.Errorf("runtime exceeds or contradicts authorization")
 	}
 	root := filepath.Join(dir, "rootfs")
@@ -282,20 +312,23 @@ func (s *Store) current(id string, a Authorization) (Metadata, string, error) {
 	return m, root, nil
 }
 
-// Resolve leases current under the same cross-process lock as publication and
-// collection. Only an uninstalled OnDemand entry creates an empty request.
-func (s *Store) Resolve(ctx context.Context, id, namespace, task string, barrier *Barrier, wait time.Duration) (Lease, string, error) {
-	return s.resolve(ctx, id, namespace, task, barrier, wait, nil)
+// Resolve leases a runtime under the same cross-process lock as publication
+// and collection. A pin selects one exact generation; never a newer or older
+// substitute. Without a pin the current target is used (node-local tooling
+// only; the shim always supplies a pin). A missing pinned generation, or a
+// missing OnDemand target, creates an empty install request.
+func (s *Store) Resolve(ctx context.Context, id, namespace, task string, pin *Pin, wait time.Duration) (Lease, string, error) {
+	return s.resolve(ctx, id, namespace, task, pin, wait, nil)
 }
 
-func (s *Store) ResolveTask(ctx context.Context, id, namespace, task string, barrier *Barrier, wait time.Duration, mounts TaskMounts) (Lease, string, error) {
+func (s *Store) ResolveTask(ctx context.Context, id, namespace, task string, pin *Pin, wait time.Duration, mounts TaskMounts) (Lease, string, error) {
 	if err := mounts.Validate(namespace, task); err != nil {
 		return Lease{}, "", err
 	}
-	return s.resolve(ctx, id, namespace, task, barrier, wait, &mounts)
+	return s.resolve(ctx, id, namespace, task, pin, wait, &mounts)
 }
 
-func (s *Store) resolve(ctx context.Context, id, namespace, task string, barrier *Barrier, wait time.Duration, mounts *TaskMounts) (Lease, string, error) {
+func (s *Store) resolve(ctx context.Context, id, namespace, task string, pin *Pin, wait time.Duration, mounts *TaskMounts) (Lease, string, error) {
 	if err := ValidateID(id); err != nil {
 		return Lease{}, "", err
 	}
@@ -309,15 +342,14 @@ func (s *Store) resolve(ctx context.Context, id, namespace, task string, barrier
 		remaining := time.Until(deadline)
 		wait = min(wait, remaining-max(time.Nanosecond, remaining/10))
 	}
-	if barrier != nil && (barrier.ID != id || !uidPattern.MatchString(barrier.InventoryUID) || barrier.Generation < 1) {
-		return Lease{}, "", failure("InvalidRuntimeGeneration", id)
+	if pin != nil {
+		if err := pin.Validate(id); err != nil {
+			return Lease{}, "", err
+		}
 	}
 	bounded, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	waitReason := "RuntimeImageInstalling"
-	if barrier != nil {
-		waitReason = "RuntimeImageUpdating"
-	}
 	timeout := func() error { return failure(waitReason, id) }
 	deadline := time.Now().Add(wait)
 	for {
@@ -328,7 +360,7 @@ func (s *Store) resolve(ctx context.Context, id, namespace, task string, barrier
 			}
 			return Lease{}, "", err
 		}
-		lease, root, retryReason, err := s.resolveLocked(id, namespace, task, barrier, mounts)
+		lease, root, retryReason, err := s.resolveLocked(id, namespace, task, pin, mounts)
 		unlock(f)
 		if retryReason == "" || err != nil {
 			return lease, root, err
@@ -347,37 +379,49 @@ func (s *Store) resolve(ctx context.Context, id, namespace, task string, barrier
 		}
 	}
 }
-func (s *Store) resolveLocked(id, namespace, task string, barrier *Barrier, mounts *TaskMounts) (Lease, string, string, error) {
+func (s *Store) resolveLocked(id, namespace, task string, pin *Pin, mounts *TaskMounts) (Lease, string, string, error) {
 	a, err := s.auth(id, time.Now())
 	if err != nil {
 		return Lease{}, "", "", err
 	}
-	if barrier != nil && barrier.InventoryUID != a.InventoryUID {
-		return Lease{}, "", "", failure("RuntimeImageEpochMismatch", id)
-	}
-	m, root, err := s.current(id, a)
-	if os.IsNotExist(err) {
-		if a.Install != "OnDemand" {
-			return Lease{}, "", "", failure("RuntimeImageNotInstalled", id)
+	var m Metadata
+	var root string
+	if pin == nil {
+		m, root, err = s.current(id, a)
+		if os.IsNotExist(err) {
+			if a.Install != "OnDemand" {
+				return Lease{}, "", "", failure("RuntimeImageNotInstalled", id)
+			}
+			return Lease{}, "", "RuntimeImageInstalling", s.request(requestName(id, 0))
 		}
-		if err := s.trusted(filepath.Join(s.Root, ".requests"), true); err != nil {
-			return Lease{}, "", "", err
+	} else {
+		if pin.InventoryUID != a.InventoryUID {
+			return Lease{}, "", "", failure("RuntimeImageEpochMismatch", id)
 		}
-		request := filepath.Join(s.Root, ".requests", id)
-		f, err := os.OpenFile(request, os.O_CREATE|os.O_EXCL|os.O_WRONLY|unix.O_NOFOLLOW, 0600)
-		if err == nil {
-			err = f.Sync()
-			_ = f.Close()
-		} else if os.IsExist(err) {
-			err = s.trusted(request, false)
+		if a.GenerationRevoked(pin.Generation) {
+			return Lease{}, "", "", failure("RuntimeImageRevoked", fmt.Sprintf("%s generation %d", id, pin.Generation))
 		}
-		return Lease{}, "", "RuntimeImageInstalling", err
+		if pin.Generation > a.Generation {
+			// Admission observed a newer approval than this node's authority.
+			return Lease{}, "", "RuntimeImageUpdating", nil
+		}
+		digest, ok := a.Authorizes(pin.Generation)
+		if !ok {
+			return Lease{}, "", "", failure("RuntimeGenerationUnavailable", fmt.Sprintf("%s generation %d", id, pin.Generation))
+		}
+		if digest != pin.Digest {
+			return Lease{}, "", "", failure("InvalidRuntimeGeneration", "runtime generation pin contradicts approved digest")
+		}
+		m, root, err = s.generation(id, a, pin.InventoryUID, pin.Generation, true)
+		if os.IsNotExist(err) {
+			if target, ok := a.Target(); ok && a.Install == "Eager" && target.Generation == pin.Generation {
+				return Lease{}, "", "RuntimeImageUpdating", nil
+			}
+			return Lease{}, "", "RuntimeImageInstalling", s.request(requestName(id, pin.Generation))
+		}
 	}
 	if err != nil {
 		return Lease{}, "", "", err
-	}
-	if barrier != nil && m.Generation < barrier.Generation {
-		return Lease{}, "", "RuntimeImageUpdating", nil
 	}
 	lease := Lease{TaskID: task, Namespace: namespace, Metadata: m, AcquiredAt: time.Now().UTC(), TaskMounts: mounts}
 	dir := filepath.Join(s.Root, ".tasks", task)
@@ -520,7 +564,51 @@ func (s *Store) Release(ctx context.Context, task string, evidence Evidence) err
 	return atomicJSON(filepath.Join(s.Root, lease.Metadata.ID, "usage.json"), usage{IdleSince: time.Now().UTC()})
 }
 
-func (s *Store) Requests() ([]string, error) {
+// Request is an empty node-local install marker. Generation zero requests
+// the current target; a positive generation requests one exact generation.
+type Request struct {
+	ID         string
+	Generation int64
+}
+
+func requestName(id string, generation int64) string {
+	if generation == 0 {
+		return id
+	}
+	return id + "@" + strconv.FormatInt(generation, 10)
+}
+
+func parseRequest(name string) (Request, error) {
+	id, gen, pinned := strings.Cut(name, "@")
+	if err := ValidateID(id); err != nil {
+		return Request{}, fmt.Errorf("invalid install marker")
+	}
+	if !pinned {
+		return Request{ID: id}, nil
+	}
+	g, err := strconv.ParseInt(gen, 10, 64)
+	if err != nil || g < 1 || strconv.FormatInt(g, 10) != gen {
+		return Request{}, fmt.Errorf("invalid install marker")
+	}
+	return Request{ID: id, Generation: g}, nil
+}
+
+func (s *Store) request(name string) error {
+	if err := s.trusted(filepath.Join(s.Root, ".requests"), true); err != nil {
+		return err
+	}
+	request := filepath.Join(s.Root, ".requests", name)
+	f, err := os.OpenFile(request, os.O_CREATE|os.O_EXCL|os.O_WRONLY|unix.O_NOFOLLOW, 0600)
+	if err == nil {
+		err = f.Sync()
+		_ = f.Close()
+	} else if os.IsExist(err) {
+		err = s.trusted(request, false)
+	}
+	return err
+}
+
+func (s *Store) Requests() ([]Request, error) {
 	if err := s.Check(); err != nil {
 		return nil, err
 	}
@@ -532,10 +620,11 @@ func (s *Store) Requests() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var result []string
+	var result []Request
 	for _, entry := range entries {
-		if ValidateID(entry.Name()) != nil {
-			return nil, fmt.Errorf("invalid install marker")
+		r, err := parseRequest(entry.Name())
+		if err != nil {
+			return nil, err
 		}
 		p := filepath.Join(dir, entry.Name())
 		if err := s.trusted(p, false); err != nil {
@@ -545,13 +634,34 @@ func (s *Store) Requests() ([]string, error) {
 		if err != nil || st.Size() != 0 {
 			return nil, fmt.Errorf("nonempty install marker")
 		}
-		result = append(result, entry.Name())
+		result = append(result, r)
 	}
 	return result, nil
 }
+
+// RemoveRequest removes every install marker for id.
 func (s *Store) RemoveRequest(id string) error {
 	if err := ValidateID(id); err != nil {
 		return err
+	}
+	requests, err := s.Requests()
+	if err != nil {
+		return err
+	}
+	for _, r := range requests {
+		if r.ID == id {
+			if err := s.RemoveGenerationRequest(id, r.Generation); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// RemoveGenerationRequest removes one marker; generation zero is the target.
+func (s *Store) RemoveGenerationRequest(id string, generation int64) error {
+	if err := ValidateID(id); err != nil || generation < 0 {
+		return fmt.Errorf("invalid install marker")
 	}
 	if err := s.Check(); err != nil {
 		return err
@@ -559,7 +669,7 @@ func (s *Store) RemoveRequest(id string) error {
 	if err := s.trusted(filepath.Join(s.Root, ".requests"), true); err != nil {
 		return err
 	}
-	err := os.Remove(filepath.Join(s.Root, ".requests", id))
+	err := os.Remove(filepath.Join(s.Root, ".requests", requestName(id, generation)))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -683,7 +793,10 @@ func (s *Store) ValidateLease(ctx context.Context, l Lease) error {
 	if a.InventoryUID != l.Metadata.InventoryUID {
 		return failure("RuntimeImageEpochMismatch", l.Metadata.ID)
 	}
-	if l.Metadata.Generation > a.Generation || (l.Metadata.Generation == a.Generation && l.Metadata.SourceDigest != a.Digest) {
+	if a.GenerationRevoked(l.Metadata.Generation) {
+		return failure("RuntimeImageRevoked", fmt.Sprintf("%s generation %d", l.Metadata.ID, l.Metadata.Generation))
+	}
+	if digest, ok := a.Authorizes(l.Metadata.Generation); l.Metadata.Generation > a.Generation || (ok && digest != l.Metadata.SourceDigest) {
 		return fmt.Errorf("leased runtime no longer agrees with authorized target")
 	}
 	var durable Lease

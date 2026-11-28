@@ -40,7 +40,12 @@ rules:
     verbs: [get]
   - apiGroups: [batch]
     resources: [jobs]
-    verbs: [get]
+    verbs: [get, list]
+  # Workload revisions carrying runtime generation pins, for
+  # RuntimeImage status.unavailableRollbackTargets.
+  - apiGroups: [apps]
+    resources: [replicasets, controllerrevisions]
+    verbs: [list]
 {{- if .Values.operator.rotationRestarts.enabled }}
   - apiGroups: [apps]
     resources: [deployments, statefulsets, daemonsets]

@@ -59,6 +59,29 @@ func TestImmutableUserAndCompatibility(t *testing.T) {
 		t.Fatalf("new explicit data mount policy rejected: %v", err)
 	}
 }
+func TestRevocationPermanentAndApprovalRevisionMonotonic(t *testing.T) {
+	old := &api.RuntimeImage{ObjectMeta: metav1.ObjectMeta{Name: "python-3.12"}, Spec: api.RuntimeImageSpec{Source: api.Source{Image: image()}, User: api.User{UID: 1000, GID: 1000}, RevokedGenerations: []int64{2}, ApprovalRevision: 3}}
+	r := old.DeepCopy()
+	r.Spec.RevokedGenerations = nil
+	if Runtime(r, old) == nil {
+		t.Fatal("revocation withdrawn")
+	}
+	r = old.DeepCopy()
+	r.Spec.RevokedGenerations = []int64{2, 2}
+	if Runtime(r, nil) == nil {
+		t.Fatal("duplicate revocation accepted")
+	}
+	r = old.DeepCopy()
+	r.Spec.ApprovalRevision = 2
+	if Runtime(r, old) == nil {
+		t.Fatal("approvalRevision decreased")
+	}
+	r = old.DeepCopy()
+	r.Spec.ApprovalRevision, r.Spec.RevokedGenerations = 4, []int64{2, 3}
+	if err := Runtime(r, old); err != nil {
+		t.Fatalf("roll-forward reapproval rejected: %v", err)
+	}
+}
 func TestProfilePolicy(t *testing.T) {
 	base := &api.NodeProfile{ObjectMeta: metav1.ObjectMeta{Name: "web"}, Spec: api.NodeProfileSpec{NodePool: api.NodePool{Names: []string{"web"}, Key: "agentpool"}, RuntimeImages: []api.RuntimeEntry{{ID: "python-3.12"}}}}
 	if err := Profile(base, nil, nil); err != nil {

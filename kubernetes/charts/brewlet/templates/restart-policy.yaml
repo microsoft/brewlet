@@ -27,7 +27,7 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $.Release.Na
 {{- end }}
 ---
 # Confines the operator's apps/v1 workload writes outside the release namespace
-# to the rotation restart barrier on opted-in Brewlet workloads (§7.6).
+# to the runtime rollout trigger on opted-in Brewlet workloads (§7.6).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -47,8 +47,8 @@ spec:
     - name: brewlet-operator
       expression: request.userInfo.username == {{ $operator | quote }}
   variables:
-    - name: barrierPrefix
-      expression: "'runtime-generation.brewlet.sh/'"
+    - name: rolloutPrefix
+      expression: "'runtime-rollout.brewlet.sh/'"
     - name: selectionPrefix
       expression: "'runtime-image.brewlet.sh/'"
     - name: oldMeta
@@ -57,14 +57,14 @@ spec:
       expression: "has(oldObject.spec.template.metadata.annotations) ? oldObject.spec.template.metadata.annotations : {}"
     - name: newTemplateAnnotations
       expression: "has(object.spec.template.metadata.annotations) ? object.spec.template.metadata.annotations : {}"
-    - name: changedBarriers
+    - name: changedRollouts
       expression: >-
-        variables.newTemplateAnnotations.filter(k, k.startsWith(variables.barrierPrefix) &&
+        variables.newTemplateAnnotations.filter(k, k.startsWith(variables.rolloutPrefix) &&
           (!(k in variables.oldTemplateAnnotations) || variables.oldTemplateAnnotations[k] != variables.newTemplateAnnotations[k]))
   validations:
     - expression: request.operation == 'UPDATE'
       reason: Forbidden
-      message: brewlet-operator may only update the restart barrier on existing workloads
+      message: brewlet-operator may only update the runtime rollout trigger on existing workloads
     - expression: >-
         !(request.namespace in {{ $r.protectedNamespaces | default list | toJson }})
       reason: Forbidden
@@ -90,21 +90,21 @@ spec:
       message: workload has not opted in to Brewlet rotation restarts
     - expression: >-
         variables.oldTemplateAnnotations.all(k, k in variables.newTemplateAnnotations) &&
-        variables.newTemplateAnnotations.all(k, k.startsWith(variables.barrierPrefix) ||
+        variables.newTemplateAnnotations.all(k, k.startsWith(variables.rolloutPrefix) ||
           (k in variables.oldTemplateAnnotations && variables.oldTemplateAnnotations[k] == variables.newTemplateAnnotations[k])) &&
-        variables.changedBarriers.size() <= 1 &&
-        variables.changedBarriers.all(k,
+        variables.changedRollouts.size() <= 1 &&
+        variables.changedRollouts.all(k,
           (has(object.spec.template.spec.containers) && object.spec.template.spec.containers.exists(c,
             (variables.selectionPrefix + c.name) in variables.newTemplateAnnotations &&
-            k == variables.barrierPrefix + variables.newTemplateAnnotations[variables.selectionPrefix + c.name])) ||
+            k == variables.rolloutPrefix + variables.newTemplateAnnotations[variables.selectionPrefix + c.name])) ||
           (has(object.spec.template.spec.initContainers) && object.spec.template.spec.initContainers.exists(c,
             (variables.selectionPrefix + c.name) in variables.newTemplateAnnotations &&
-            k == variables.barrierPrefix + variables.newTemplateAnnotations[variables.selectionPrefix + c.name])) ||
+            k == variables.rolloutPrefix + variables.newTemplateAnnotations[variables.selectionPrefix + c.name])) ||
           (has(object.spec.template.spec.ephemeralContainers) && object.spec.template.spec.ephemeralContainers.exists(c,
             (variables.selectionPrefix + c.name) in variables.newTemplateAnnotations &&
-            k == variables.barrierPrefix + variables.newTemplateAnnotations[variables.selectionPrefix + c.name])))
+            k == variables.rolloutPrefix + variables.newTemplateAnnotations[variables.selectionPrefix + c.name])))
       reason: Forbidden
-      message: brewlet-operator may only advance one selected runtime-generation barrier and must preserve every other template annotation
+      message: brewlet-operator may only set one selected runtime rollout trigger and must preserve every other template annotation
     - expression: >-
         object.spec.template.spec == oldObject.spec.template.spec &&
         object.spec.template.metadata.all(k, k == 'annotations' || (k in oldObject.spec.template.metadata && object.spec.template.metadata[k] == oldObject.spec.template.metadata[k])) &&

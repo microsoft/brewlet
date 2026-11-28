@@ -45,6 +45,21 @@ spec:
                       type: string
                       pattern: '^[^@]+@sha256:[0-9a-f]{64}$'
                 description: {type: string}
+                approvalRevision:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  x-kubernetes-validations:
+                    - rule: self >= oldSelf
+                      message: approvalRevision must not decrease
+                revokedGenerations:
+                  type: array
+                  maxItems: 1024
+                  x-kubernetes-list-type: set
+                  x-kubernetes-validations:
+                    - rule: oldSelf.all(g, g in self)
+                      message: generation revocation is permanent
+                  items: {type: integer, format: int64, minimum: 1}
                 volumeMountPaths:
                   type: array
                   default: []
@@ -85,6 +100,8 @@ spec:
               x-kubernetes-validations:
                 - rule: "(has(self.compatibility) && has(self.compatibility.ecosystem) ? self.compatibility.ecosystem : '') == (has(oldSelf.compatibility) && has(oldSelf.compatibility.ecosystem) ? oldSelf.compatibility.ecosystem : '') && (has(self.compatibility) && has(self.compatibility.abi) ? self.compatibility.abi : '') == (has(oldSelf.compatibility) && has(oldSelf.compatibility.abi) ? oldSelf.compatibility.abi : '')"
                   message: runtime compatibility identity is immutable
+                - rule: "!has(oldSelf.revokedGenerations) || (has(self.revokedGenerations) && oldSelf.revokedGenerations.all(g, g in self.revokedGenerations))"
+                  message: generation revocation is permanent
             status:
               type: object
               properties:
@@ -103,6 +120,34 @@ spec:
                     ecosystem: {type: string}
                     abi: {type: string}
                 rotationCompletedAt: {type: string, format: date-time}
+                history:
+                  type: array
+                  maxItems: 32
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [generation]
+                  items:
+                    type: object
+                    required: [generation, digest, sourceImage]
+                    properties:
+                      generation: {type: integer, format: int64, minimum: 1}
+                      digest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+                      sourceImage: {type: string}
+                      revoked: {type: boolean}
+                      revokedAt: {type: string, format: date-time}
+                unavailableRollbackTargets:
+                  type: array
+                  maxItems: 256
+                  items:
+                    type: object
+                    required: [kind, name, namespace, uid, generation, reason]
+                    properties:
+                      kind: {type: string}
+                      name: {type: string}
+                      namespace: {type: string}
+                      uid: {type: string}
+                      workload: {type: string}
+                      generation: {type: integer, format: int64, minimum: 1}
+                      reason: {type: string}
                 taskObservations:
                   type: array
                   x-kubernetes-list-type: map
@@ -219,14 +264,14 @@ spec:
                             type: array
                             items:
                               type: object
-                              required: [name, namespace, uid, reason, minimumGeneration]
+                              required: [name, namespace, uid, reason]
                               properties:
                                 name: {type: string}
                                 namespace: {type: string}
                                 uid: {type: string}
                                 node: {type: string}
                                 reason: {type: string}
-                                minimumGeneration: {type: integer, format: int64, minimum: 1}
+                                pinnedGeneration: {type: integer, format: int64, minimum: 1}
                 conditions:
                   type: array
                   x-kubernetes-list-type: map

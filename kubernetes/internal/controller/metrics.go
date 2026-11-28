@@ -14,8 +14,8 @@ import (
 )
 
 type RuntimeMetrics struct {
-	Reader                                                                  client.Reader
-	rotation, restarts, workloads, profiles, failure, excluded, generations *prometheus.Desc
+	Reader                                                                             client.Reader
+	rotation, restarts, workloads, profiles, failure, excluded, generations, rollbacks *prometheus.Desc
 }
 
 func NewRuntimeMetrics(reader client.Reader) *RuntimeMetrics {
@@ -27,6 +27,7 @@ func NewRuntimeMetrics(reader client.Reader) *RuntimeMetrics {
 		profiles:    prometheus.NewDesc("brewlet_node_profile_nodes", "Controller-observed assigned and effectively ready NodeProfile targets.", []string{"profile", "state"}, nil),
 		failure:     prometheus.NewDesc("brewlet_control_inventory_collection", "Fresh API inventory collection failure.", nil, nil),
 		excluded:    prometheus.NewDesc("brewlet_runtime_image_excluded_nodes", "Rotation exclusions, retaining blocked fence failures in their reason category.", []string{"id", "inventory_uid", "reason"}, nil),
+		rollbacks:   prometheus.NewDesc("brewlet_runtime_unavailable_rollback_targets", "Retained workload revisions pinned to a revoked or unavailable runtime generation.", []string{"id", "inventory_uid", "reason"}, nil),
 		generations: prometheus.NewDesc("brewlet_runtime_workload_generation_pods", "Pods of a workload last observed with running containers bound to a runtime generation.", []string{"id", "inventory_uid", "generation", "digest", "namespace", "kind", "name", "workload_uid"}, nil),
 	}
 }
@@ -38,6 +39,7 @@ func (m *RuntimeMetrics) Describe(ch chan<- *prometheus.Desc) {
 	ch <- m.failure
 	ch <- m.excluded
 	ch <- m.generations
+	ch <- m.rollbacks
 }
 func (m *RuntimeMetrics) Collect(ch chan<- prometheus.Metric) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -73,6 +75,13 @@ func (m *RuntimeMetrics) Collect(ch chan<- prometheus.Metric) {
 					ch <- prometheus.MustNewConstMetric(m.generations, prometheus.GaugeValue, float64(g.Pods), im.Name, string(im.UID), strconv.FormatInt(g.Generation, 10), g.Digest, w.Namespace, w.Kind, w.Name, string(w.UID))
 				}
 			}
+		}
+		rollbacks := map[string]int{}
+		for _, t := range im.Status.UnavailableRollbackTargets {
+			rollbacks[t.Reason]++
+		}
+		for reason, n := range rollbacks {
+			ch <- prometheus.MustNewConstMetric(m.rollbacks, prometheus.GaugeValue, float64(n), im.Name, string(im.UID), reason)
 		}
 		reasons := map[string]int{}
 		for _, n := range im.Status.Rotation.ExcludedNodes {

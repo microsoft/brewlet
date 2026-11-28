@@ -194,3 +194,45 @@ func TestRuntimePlatformProofCacheDoesNotCacheFailuresOrBypassFencing(t *testing
 		t.Fatal("cached proof bypassed fresh ownership fence")
 	}
 }
+
+func TestAuthorizationCarriesRetainedAndRevokedGenerations(t *testing.T) {
+	d := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+	r := &api.RuntimeImage{ObjectMeta: metav1.ObjectMeta{Name: "python", UID: "epoch"}}
+	r.Spec.RevokedGenerations = []int64{1}
+	r.Status.Generation, r.Status.Digest = 3, d("c")
+	r.Status.History = []api.GenerationRecord{{Generation: 1, Digest: d("a"), SourceImage: "r/p@" + d("a")}, {Generation: 2, Digest: d("b"), SourceImage: "r/p@" + d("b")}, {Generation: 3, Digest: d("c"), SourceImage: "r/p@" + d("c")}}
+	a := authorization(r, control.Authority{}, api.RuntimeEntry{ID: "python"}, "ready")
+	if digest, ok := a.Authorizes(2); !ok || digest != d("b") {
+		t.Fatalf("retained generation not authorized: %+v", a)
+	}
+	if _, ok := a.Authorizes(1); ok || !a.GenerationRevoked(1) {
+		t.Fatalf("revoked generation authorized: %+v", a)
+	}
+	if target, ok := a.Target(); !ok || target.Generation != 3 {
+		t.Fatalf("target = %+v", target)
+	}
+	if _, ok := historicalRuntime(r, 1); ok {
+		t.Fatal("revoked generation offered for installation")
+	}
+	if _, ok := historicalRuntime(r, 9); ok {
+		t.Fatal("unknown generation offered for installation")
+	}
+	h, ok := historicalRuntime(r, 2)
+	if !ok || h.Status.Generation != 2 || h.Status.Digest != d("b") || h.Spec.Source.Image != "r/p@"+d("b") || r.Status.Generation != 3 {
+		t.Fatalf("historical rewrite = %+v (original %+v)", h, r.Status)
+	}
+	if !stagedApproved(r, h, true) || stagedApproved(r, h, false) {
+		t.Fatal("historical staging approval mismatch")
+	}
+	r.Spec.RevokedGenerations = append(r.Spec.RevokedGenerations, 2)
+	if stagedApproved(r, h, true) {
+		t.Fatal("revocation during staging not observed")
+	}
+	requests := []node.Request{{ID: "python", Generation: 2}}
+	if targetRequested(requests, "python", 3) {
+		t.Fatal("historical request treated as target install")
+	}
+	if !targetRequested(append(requests, node.Request{ID: "python", Generation: 3}), "python", 3) {
+		t.Fatal("pinned target request ignored")
+	}
+}

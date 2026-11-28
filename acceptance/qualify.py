@@ -46,7 +46,7 @@ def pr_errors(result, architecture, root=ROOT, expected=None):
     for language in selected:
         for name in (
                 language + " real startup, HTTP, dependency, exec/probe, identity and readonly mounts",
-                language + " source rotation, unchanged app, retained task/exec lease, new barrier",
+                language + " source rotation, unchanged app, retained task/exec lease, new pin",
                 language + " actual protected CRI identity resolves verified native descriptors and config"):
             if name not in passed:
                 errors.append("missing PR assertion: " + name)

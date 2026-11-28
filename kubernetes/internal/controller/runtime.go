@@ -121,12 +121,13 @@ func (r *RuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{RequeueAfter: 10 * time.Second}, r.revocationCheckpoint(ctx, im)
 	}
 	digest := strings.SplitN(im.Spec.Source.Image, "@", 2)[1]
-	if j.Source != im.Spec.Source.Image {
+	if j.Source != im.Spec.Source.Image || j.ApprovalRevision != im.Spec.ApprovalRevision {
 		if j.Generation == math.MaxInt64 {
 			return ctrl.Result{}, fmt.Errorf("runtime generation exhausted; refusing reuse")
 		}
 		j.Generation++
 		j.Source = im.Spec.Source.Image
+		j.ApprovalRevision = im.Spec.ApprovalRevision
 		return ctrl.Result{RequeueAfter: time.Second}, r.persistJournal(ctx, im, j)
 	}
 	targetChanged := im.Status.SourceImage != im.Spec.Source.Image || im.Status.Digest != digest || im.Status.Generation != j.Generation
@@ -140,6 +141,7 @@ func (r *RuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		im.Status.SourceImage = im.Spec.Source.Image
 		im.Status.Rotation = api.RotationStatus{Generation: im.Status.Generation, Digest: digest}
 		im.Status.RotationCompletedAt = nil
+		syncGenerationHistory(im, metav1.Now())
 		runtimeCondition(im, "Approved", "Approved", "administrator-approved immutable source", metav1.ConditionTrue)
 		runtimeCondition(im, "RotationComplete", "RotationProgressing", "target persisted; awaiting node observations", metav1.ConditionFalse)
 		if _, err := r.collectRevocationTargets(ctx, im); err != nil {
@@ -170,7 +172,19 @@ func (r *RuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	if c == nil || c.Status != metav1.ConditionTrue || c.ObservedGeneration != im.Generation {
 		runtimeCondition(im, "Approved", "Approved", "administrator-approved immutable source", metav1.ConditionTrue)
+		syncGenerationHistory(im, metav1.Now())
 		return ctrl.Result{RequeueAfter: time.Second}, r.Status().Update(ctx, im)
+	}
+	if revokedNow := syncGenerationHistory(im, metav1.Now()); revokedNow != nil {
+		if err := r.Status().Update(ctx, im); err != nil {
+			return ctrl.Result{}, err
+		}
+		if r.Recorder != nil {
+			for _, g := range revokedNow {
+				r.Recorder.Eventf(im, corev1.EventTypeWarning, "GenerationRevoked", "Runtime generation %d permanently revoked; new starts of revisions pinned to it fail and running Pods are not stopped", g)
+			}
+		}
+		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	if changed, err := r.collectRevocationTargets(ctx, im); err != nil {
 		return ctrl.Result{}, err
@@ -190,6 +204,10 @@ func (r *RuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	generationChanges, err := r.observeWorkloadGenerations(ctx, im)
 	if err != nil {
 		log.FromContext(ctx).Error(err, "workload runtime generation observation skipped")
+	}
+	// Rollback target reporting is likewise diagnostic.
+	if err := r.observeRollbackTargets(ctx, im); err != nil {
+		log.FromContext(ctx).Error(err, "rollback target observation skipped")
 	}
 	wasComplete := meta.IsStatusConditionTrue(im.Status.Conditions, "RotationComplete")
 	if err := r.rotation(ctx, im); err != nil {
@@ -443,4 +461,35 @@ func (r *RuntimeReconciler) SetupWithManager(m ctrl.Manager) error {
 		builder = builder.Watches(&appsv1.Deployment{}, mapAll).Watches(&appsv1.StatefulSet{}, mapAll).Watches(&appsv1.DaemonSet{}, mapAll).Watches(&corev1.Pod{}, mapAll)
 	}
 	return builder.Complete(r)
+}
+
+// syncGenerationHistory records the approved status generation and marks
+// administrator revocations. It returns non-nil when status changed, listing
+// generations newly revoked.
+func syncGenerationHistory(im *api.RuntimeImage, now metav1.Time) []int64 {
+	changed := false
+	if im.Status.Generation > 0 && im.Status.Digest != "" {
+		if _, ok := im.GenerationRecord(im.Status.Generation); !ok {
+			im.Status.History = append(im.Status.History, api.GenerationRecord{Generation: im.Status.Generation, Digest: im.Status.Digest, SourceImage: im.Status.SourceImage})
+			changed = true
+		}
+	}
+	revoked := []int64{}
+	for i := range im.Status.History {
+		h := &im.Status.History[i]
+		if !h.Revoked && slices.Contains(im.Spec.RevokedGenerations, h.Generation) {
+			h.Revoked = true
+			h.RevokedAt = &now
+			revoked = append(revoked, h.Generation)
+			changed = true
+		}
+	}
+	if extra := len(im.Status.History) - api.MaxGenerationHistory; extra > 0 {
+		im.Status.History = slices.Delete(im.Status.History, 0, extra)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return revoked
 }

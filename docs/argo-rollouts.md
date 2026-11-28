@@ -92,9 +92,10 @@ kubectl argo rollouts get rollout api -n apps --watch
 ```
 
 Change the `api` container's runtime selection in the template to start the
-canary. Minimum-generation barriers are keyed by runtime ID, so a
-`runtime-generation.brewlet.sh/python-stable` barrier does not apply to the
-candidate; Brewlet ignores it while no container selects `python-stable`.
+canary. Brewlet admission pins every Argo-managed ReplicaSet, like any
+controller-owned ReplicaSet, to one generation per selected runtime ID, so the
+stable and canary ReplicaSets each keep their own generation for as long as
+they exist.
 
 ```sh
 kubectl -n apps patch rollouts.argoproj.io api --type=merge \
@@ -181,20 +182,23 @@ for traffic and rollback details.
 ## Roll a new generation of an existing ID
 
 This is an alternative to the separate-ID canary. After the platform updates
-the digest behind an existing RuntimeImage, running containers keep their
-leased generation, while replacement containers use the node's current
-generation. Rotation does not itself change an Argo Rollout.
+the digest behind an existing RuntimeImage, existing ReplicaSets stay pinned to
+their generation, including their replacement and scale-out Pods. Only a new
+ReplicaSet pins the new generation. Rotation does not itself change an Argo
+Rollout.
 
 The workload owner can run the following one-shot script, or arrange for their
 own automation to run it after the RuntimeImage changes. Set `container` to the
 container whose runtime rotated and `runtime_id` to the ID it currently selects
 (`python-candidate` if you promoted the preceding canary). The script patches
-the `runtime-generation.brewlet.sh/<runtime_id>` barrier, which applies to every
-container in the template that selects that ID. It waits for neither approval
+the `runtime-rollout.brewlet.sh/<runtime_id>` trigger, the same annotation the
+Brewlet operator uses for native workloads. Changing it creates a new
+ReplicaSet, which admission pins to the current generation for every container
+that selects that ID. It waits for neither approval
 nor convergence: a failed check exits, so automation must retry after the
 current target is approved and `RotationComplete=True`. It deliberately refuses
 excluded nodes, a Rollout that is not healthy, and an incompatible or newer
-existing barrier.
+existing trigger.
 
 ```sh
 #!/bin/sh
@@ -205,10 +209,10 @@ rollout=api
 container=api
 runtime_id=python-stable
 selection_key="runtime-image.brewlet.sh/$container"
-barrier_key="runtime-generation.brewlet.sh/$runtime_id"
+trigger_key="runtime-rollout.brewlet.sh/$runtime_id"
 
 runtime=$(kubectl get runtimeimage "$runtime_id" -o json)
-if ! barrier=$(printf '%s\n' "$runtime" | jq -ce --arg id "$runtime_id" '
+if ! trigger=$(printf '%s\n' "$runtime" | jq -ce --arg id "$runtime_id" '
   . as $r |
   select($r.metadata.name == $id
     and $r.metadata.deletionTimestamp == null
@@ -232,8 +236,8 @@ if ! barrier=$(printf '%s\n' "$runtime" | jq -ce --arg id "$runtime_id" '
 fi
 
 workload=$(kubectl -n "$namespace" get rollouts.argoproj.io "$rollout" -o json)
-if ! resource_version=$(printf '%s\n' "$workload" | jq -er --argjson target "$barrier" \
-  --arg selection "$selection_key" --arg key "$barrier_key" '
+if ! resource_version=$(printf '%s\n' "$workload" | jq -er --argjson target "$trigger" \
+  --arg selection "$selection_key" --arg key "$trigger_key" '
   . as $rollout |
   ($rollout.spec.template.metadata.annotations // {}) as $annotations |
   select($rollout.status.phase == "Healthy"
@@ -250,38 +254,41 @@ if ! resource_version=$(printf '%s\n' "$workload" | jq -er --argjson target "$ba
   ) |
   $rollout.metadata.resourceVersion
 '); then
-  echo "Rollout is not healthy, the container selects another runtime, or the barrier conflicts" >&2
+  echo "Rollout is not healthy, the container selects another runtime, or the trigger conflicts" >&2
   exit 1
 fi
 
-patch=$(jq -nc --arg rv "$resource_version" --arg key "$barrier_key" --arg barrier "$barrier" '
+patch=$(jq -nc --arg rv "$resource_version" --arg key "$trigger_key" --arg trigger "$trigger" '
   {metadata: {resourceVersion: $rv},
-   spec: {template: {metadata: {annotations: {($key): $barrier}}}}}')
+   spec: {template: {metadata: {annotations: {($key): $trigger}}}}}')
 kubectl -n "$namespace" patch rollouts.argoproj.io "$rollout" --type=merge -p "$patch"
 ```
 
-The barrier uses the RuntimeImage **UID** and `status.generation`, not
-Kubernetes `metadata.generation`. It is a minimum generation, not an exact pin:
-the shim blocks a replacement from starting on an older local generation,
-but a newer approved generation satisfies it. A recreated RuntimeImage has a
-new UID; do not silently overwrite an old-epoch barrier. Investigate and
-explicitly acknowledge the new epoch first.
+The trigger uses the RuntimeImage **UID** and `status.generation`, not
+Kubernetes `metadata.generation`. It only causes a new revision; the generation
+pin is chosen by admission when the new ReplicaSet's first Pod is created, and
+the shim starts exactly that generation. Do not write
+`runtime-generation.brewlet.sh/*` yourself: admission discards it. A recreated
+RuntimeImage has a new UID; do not silently overwrite an old-epoch trigger.
+Investigate and explicitly acknowledge the new epoch first.
 
 The template change triggers Argo's configured canary or blue-green strategy.
 Monitor Argo and actual Pod bindings until the rollout completes. A completed
 node rotation or patched template alone is not proof that all Pods changed.
-Unlike the separate-ID canary, this does **not** isolate the old runtime:
-stable Pods that restart during the pause can also start on the new generation.
-Aborting Argo does not restore the RuntimeImage's old digest. A runtime rollback
-requires a separate source change and a new generation.
+Stable Pods that restart during the pause stay on the stable ReplicaSet's
+pinned generation. Aborting Argo, or rolling back to an earlier revision,
+returns to that revision's pinned generation while it remains in the
+RuntimeImage's `status.history` and is not revoked. If it was revoked or
+pruned, Brewlet denies the rollback Pods and lists the ReplicaSet in
+`status.unavailableRollbackTargets`; roll forward instead.
 
 For automated use, serialize source changes and re-read the current RuntimeImage
 for each attempt; the RuntimeImage read and Rollout patch are not one atomic
 transaction. The resource-version precondition prevents overwriting a
 concurrent Rollout edit; on conflict, re-read and re-evaluate. Arrange for
-GitOps to preserve the barrier on sync, or commit the change through the
+GitOps to preserve the trigger on sync, or commit the change through the
 workload's GitOps workflow instead of patching live.
 
 Argo's `rollouts restart` is different: it recreates Pods without following
-the normal canary or blue-green steps and does not add this generation
-barrier. See [Argo's restart behavior](https://argo-rollouts.readthedocs.io/en/stable/features/restart/).
+the normal canary or blue-green steps and does not create a new
+ReplicaSet, so restarted Pods keep their ReplicaSet's pinned generation. See [Argo's restart behavior](https://argo-rollouts.readthedocs.io/en/stable/features/restart/).

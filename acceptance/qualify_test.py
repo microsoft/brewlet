@@ -115,7 +115,7 @@ class SuiteTests(unittest.TestCase):
                   "selectedLanguages": ["python"]}
         result["assertions"] = [{"name": "python" + suffix, "outcome": "passed", "requirements": []} for suffix in (
             " real startup, HTTP, dependency, exec/probe, identity and readonly mounts",
-            " source rotation, unchanged app, retained task/exec lease, new barrier",
+            " source rotation, unchanged app, retained task/exec lease, new pin",
             " actual protected CRI identity resolves verified native descriptors and config")]
         self.assertEqual([], qualify.pr_errors(result, "amd64", self.root, self.identity))
         self.assertTrue(qualify.suite_errors(result, "core", "amd64", self.root, self.identity))

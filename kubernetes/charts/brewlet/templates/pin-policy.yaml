@@ -1,0 +1,59 @@
+{{- $admission := printf "system:serviceaccount:%s:brewlet-admission" .Release.Namespace }}
+# Runtime generation pins (§7.3) are written only by Brewlet admission: on a
+# workload revision the first time one of its Pods is admitted, and on each Pod
+# at creation. Nobody else may set or change them, and Pod pins are immutable.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Name }}-brewlet-runtime-pins
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE]
+        resources: [pods]
+      - apiGroups: [apps]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [replicasets, controllerrevisions, deployments, statefulsets, daemonsets]
+      - apiGroups: [batch]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [jobs, cronjobs]
+  variables:
+    - name: admission
+      expression: request.userInfo.username == {{ $admission | quote }}
+    - name: prefix
+      expression: "'runtime-generation.brewlet.sh/'"
+    - name: oldAnnotations
+      expression: "oldObject != null && has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+    - name: newAnnotations
+      expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
+  validations:
+    - expression: >-
+        variables.admission ||
+        variables.newAnnotations.all(k, !k.startsWith(variables.prefix) ||
+          (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k])) &&
+        variables.oldAnnotations.all(k, !k.startsWith(variables.prefix) || k in variables.newAnnotations)
+      reason: Forbidden
+      message: runtime-generation.brewlet.sh/ pins are written only by Brewlet admission and are immutable
+    # Admission may only add missing pins to an existing revision.
+    - expression: >-
+        !variables.admission || (request.operation == 'UPDATE' &&
+        variables.oldAnnotations.all(k, k in variables.newAnnotations && variables.newAnnotations[k] == variables.oldAnnotations[k]) &&
+        variables.newAnnotations.all(k, k in variables.oldAnnotations || k.startsWith(variables.prefix)) &&
+        has(object.metadata.labels) == has(oldObject.metadata.labels) && (!has(object.metadata.labels) || object.metadata.labels == oldObject.metadata.labels) &&
+        has(object.metadata.ownerReferences) == has(oldObject.metadata.ownerReferences) && (!has(object.metadata.ownerReferences) || object.metadata.ownerReferences == oldObject.metadata.ownerReferences) &&
+        has(object.metadata.finalizers) == has(oldObject.metadata.finalizers) && (!has(object.metadata.finalizers) || object.metadata.finalizers == oldObject.metadata.finalizers))
+      reason: Forbidden
+      message: brewlet-admission may only add runtime generation pins to existing workload revisions
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Name }}-brewlet-runtime-pins
+spec:
+  policyName: {{ .Release.Name }}-brewlet-runtime-pins
+  validationActions: [Deny]

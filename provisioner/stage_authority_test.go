@@ -71,7 +71,7 @@ func TestStageCompletionJoinsInFlightMonitorWithoutFalseInstallFailure(t *testin
 			w.Installer = completionRaceInstaller{entered: reader.entered, err: tc.stageErr}
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			stage, _, err := w.stage(ctx, &api.RuntimeImage{})
+			stage, _, err := w.stage(ctx, &api.RuntimeImage{}, false)
 			want := tc.stageErr
 			if !errors.Is(tc.monitorErr, context.Canceled) {
 				want = tc.monitorErr
@@ -103,7 +103,7 @@ func TestStageCompletionDoesNotHideParentCancellation(t *testing.T) {
 		<-installer.started
 		cancel()
 	}()
-	_, _, err := w.stage(ctx, &api.RuntimeImage{})
+	_, _, err := w.stage(ctx, &api.RuntimeImage{}, false)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("parent cancellation = %v", err)
 	}
@@ -131,7 +131,7 @@ func TestInstallationStopsAndJoinsAfterFreshAuthorityLoss(t *testing.T) {
 		p.Generation = 2
 		changed <- w.Client.Update(ctx, p)
 	}()
-	_, _, err := w.stage(ctx, &api.RuntimeImage{})
+	_, _, err := w.stage(ctx, &api.RuntimeImage{}, false)
 	if err == nil {
 		t.Fatal("installation continued after authority loss")
 	}

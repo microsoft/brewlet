@@ -52,6 +52,23 @@ func Runtime(r *api.RuntimeImage, old *api.RuntimeImage) error {
 		!slices.Equal(r.Spec.VolumeMountPaths, old.Spec.VolumeMountPaths)) {
 		return fmt.Errorf("runtime identity is immutable; create a new ID")
 	}
+	seen := map[int64]bool{}
+	for _, g := range r.Spec.RevokedGenerations {
+		if g < 1 || seen[g] {
+			return fmt.Errorf("revokedGenerations must list distinct positive generations")
+		}
+		seen[g] = true
+	}
+	if r.Spec.ApprovalRevision < 0 || old != nil && r.Spec.ApprovalRevision < old.Spec.ApprovalRevision {
+		return fmt.Errorf("approvalRevision must not decrease")
+	}
+	if old != nil {
+		for _, g := range old.Spec.RevokedGenerations {
+			if !seen[g] {
+				return fmt.Errorf("RuntimeImageRevoked: generation %d revocation is permanent", g)
+			}
+		}
+	}
 	return nil
 }
 func Approved(r *api.RuntimeImage) bool {

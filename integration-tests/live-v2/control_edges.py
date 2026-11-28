@@ -8,7 +8,7 @@ inventory IDs, preserves the base workload leases, and restores release values.
 It never writes status, claims, finalizers, authorizations, or cleanup receipts.
 
 Selected: real chart/RBAC double opt-in; native Deployment/StatefulSet/DaemonSet
-rollouts and strategy barriers; epoch/UID idempotency; global slots/deadlines;
+rollouts and strategy-gated rollout triggers; epoch/UID idempotency; global slots/deadlines;
 superseded pending work; excluded-node bound-pod diagnostics/recovery; actual
 TLS admission refusals for OnDemand pins and stale capabilities; API-server CAS
 and recreated *fixture* Node refusal. API CAS is explicitly NOT controller
@@ -56,7 +56,8 @@ GAPS = (
     "FENCE-04 production uninstall while stale provider pins remain: callback "
     "proves live retention/recovery, not uninstall retention",
 )
-BARRIER = "runtime-generation.brewlet.sh/"
+ROLLOUT = "runtime-rollout.brewlet.sh/"
+PIN = "runtime-generation.brewlet.sh/"
 RUNTIME = "runtime-image.brewlet.sh/"
 OPT_IN = "brewlet.sh/restart-on-rotation"
 CASE = "acceptance.brewlet.test/control-case"
@@ -69,15 +70,19 @@ def timestamp(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
 
 
-def barrier_for(image):
+def rollout_for(image):
     return {"id": image["metadata"]["name"], "inventoryUID": image["metadata"]["uid"],
             "generation": image["status"]["generation"]}
 
 
-def template_barrier(obj):
+def pin_for(image):
+    return dict(rollout_for(image), digest=image["status"]["digest"])
+
+
+def template_rollout(obj):
     annotations = obj["spec"]["template"].get("metadata", {}).get("annotations", {})
     runtime_id = annotations.get(RUNTIME + "app")
-    raw = annotations.get(BARRIER + runtime_id) if runtime_id else None
+    raw = annotations.get(ROLLOUT + runtime_id) if runtime_id else None
     return json.loads(raw) if raw else None
 
 
@@ -183,7 +188,7 @@ def native_complete(obj):
 
 
 def restart_record(image, workload):
-    target = barrier_for(image)
+    target = rollout_for(image)
     matches = [r for r in image.get("status", {}).get("restarts", {}).get("workloads", [])
                if r.get("uid") == workload["metadata"]["uid"]
                and r.get("inventoryUID") == target["inventoryUID"]
@@ -202,12 +207,12 @@ def verify_restart(image, workload, before, after, record, *, expected):
             "restart outcome is for a different workload UID or inventory epoch/target")
     if expected == "EpochMismatch":
         require(record.get("reason") == "RuntimeImageEpochMismatch",
-                "wrong-epoch barrier was not explicitly refused")
+                "wrong-epoch rollout trigger was not explicitly refused")
         require({pod_identity(p) for p in before} == {pod_identity(p) for p in after}
                 and not record.get("completedAt"), "epoch refusal restarted or claimed completed pods")
         return
-    require(template_barrier(workload) == barrier_for(image),
-            "operator did not install the exact approved epoch/generation barrier")
+    require(template_rollout(workload) == rollout_for(image),
+            "operator did not install the exact approved epoch/generation rollout trigger")
     require(record.get("patched") is True, "restart patch lacks persisted intent/readback")
     if expected == "Complete":
         require(record.get("reason") == "RestartComplete" and native_complete(workload),
@@ -217,10 +222,14 @@ def verify_restart(image, workload, before, after, record, *, expected):
         old = {p["metadata"]["uid"] for p in before}
         require(not old.intersection(p["metadata"]["uid"] for p in after),
                 "old pods survived a claimed completed restart")
-        barrier_key = BARRIER + image["metadata"]["name"]
-        require(all(p["metadata"].get("annotations", {}).get(barrier_key)
-                    and json.loads(p["metadata"]["annotations"][barrier_key]) == barrier_for(image)
-                    for p in after), "replacement pods did not inherit the barrier")
+        rollout_key = ROLLOUT + image["metadata"]["name"]
+        pin_key = PIN + image["metadata"]["name"]
+        require(all(p["metadata"].get("annotations", {}).get(rollout_key)
+                    and json.loads(p["metadata"]["annotations"][rollout_key]) == rollout_for(image)
+                    for p in after), "replacement pods did not inherit the rollout trigger")
+        require(all(p["metadata"].get("annotations", {}).get(pin_key)
+                    and json.loads(p["metadata"]["annotations"][pin_key]) == pin_for(image)
+                    for p in after), "admission did not pin replacement pods to the approved generation")
     elif expected in ("Deferred", "NotApplicable"):
         require(record.get("reason") == "Restart" + expected,
                 "non-actionable workload lacks explicit reason")
@@ -262,8 +271,8 @@ def blocked_pod_evidence(record, pods, target, excluded):
         require(blocked.get("node") == node and bool(node)
                 and blocked.get("name") == pod["metadata"]["name"]
                 and blocked.get("namespace") == pod["metadata"]["namespace"]
-                and blocked.get("minimumGeneration") == target,
-                "blocked diagnostic does not identify the actual Pod/node/minimum")
+                and blocked.get("pinnedGeneration") == target,
+                "blocked diagnostic does not identify the actual Pod/node/pinned generation")
         messages = []
         for key in ("containerStatuses", "initContainerStatuses", "ephemeralContainerStatuses"):
             for status in pod.get("status", {}).get(key, []):
@@ -894,17 +903,17 @@ class ControlEdges:
         self.apply_workload(self.workload("old-epoch", "Deployment", b))
         self.old["old-epoch"] = self.wait_ready("old-epoch")
         self.patch_workload("old-epoch", {"spec": {"paused": True}})
-        old_barrier = {"id": b, "inventoryUID": old_epoch, "generation": 1}
+        old_rollout = {"id": b, "inventoryUID": old_epoch, "generation": 1}
         self.patch_workload("old-epoch", {
             "spec": {"template": {"metadata": {"annotations": {
-                BARRIER + old_barrier["id"]: json.dumps(old_barrier)}}}}})
+                ROLLOUT + old_rollout["id"]: json.dumps(old_rollout)}}}}})
         self.rotate(a, "after")
         self.rotate(b, "after")
         self.complete_rotation(a)
         self.complete_rotation(b)
         # Disabled operator must not patch or replace old pods despite object opt-in.
         for name, _, _, _ in cases:
-            require(template_barrier(self.get_workload(name)) is None,
+            require(template_rollout(self.get_workload(name)) is None,
                     "disabled operator patched a workload")
             require({pod_identity(p) for p in self.pods(name)}
                     == {pod_identity(p) for p in self.old[name]}, "disabled restart replaced pods")
@@ -952,10 +961,10 @@ class ControlEdges:
         verify_restart(self.image(b), self.get_workload("old-epoch"),
                        self.old["old-epoch"], self.pods("old-epoch"), epoch_row,
                        expected="EpochMismatch")
-        require(template_barrier(self.get_workload("old-epoch")) == old_barrier,
-                "operator silently replaced a real previous-epoch barrier")
+        require(template_rollout(self.get_workload("old-epoch")) == old_rollout,
+                "operator silently replaced a real previous-epoch rollout trigger")
         optout = self.get_workload("object-opt-out")
-        require(template_barrier(optout) is None
+        require(template_rollout(optout) is None
                 and {pod_identity(p) for p in self.pods("object-opt-out")}
                 == {pod_identity(p) for p in self.old["object-opt-out"]},
                 "template-only opt-in restarted an object-opted-out workload")
@@ -966,16 +975,16 @@ class ControlEdges:
                     for p in self.pods("born-after-completion")),
                 "new-vs-old assertion lacks genuinely post-completion pods")
         snapshots = {name: (self.get_workload(name)["metadata"]["generation"],
-                            template_barrier(self.get_workload(name)))
+                            template_rollout(self.get_workload(name)))
                      for name in self.workloads}
         for _ in range(4):
             time.sleep(2)
-            for name, (generation, barrier) in snapshots.items():
+            for name, (generation, rollout) in snapshots.items():
                 obj = self.get_workload(name)
                 require(obj["metadata"]["generation"] == generation
-                        and template_barrier(obj) == barrier,
+                        and template_rollout(obj) == rollout,
                         "same UID/epoch/target was repeatedly patched")
-        require(template_barrier(self.get_workload("born-after-completion")) is None,
+        require(template_rollout(self.get_workload("born-after-completion")) is None,
                 "workload born after completion was unnecessarily restarted")
         old_uid = self.get_workload("born-after-completion")["metadata"]["uid"]
         self.delete_object("Deployment", "born-after-completion", self.namespace)
@@ -995,10 +1004,10 @@ class ControlEdges:
         for _ in range(3):
             time.sleep(2)
             replacement = self.get_workload("born-after-completion")
-            require(template_barrier(replacement) is None
+            require(template_rollout(replacement) is None
                     and restart_record(self.image(a), replacement) is None,
                     "operator adopted a previous workload UID's restart intent")
-        self.h.record("actual native strategy matrix, previous-epoch refusal and idempotent barriers",
+        self.h.record("actual native strategy matrix, previous-epoch refusal and idempotent rollout triggers",
                       {"workloads": evidence, "epochRefusal": epoch_row,
                        "completion": completion, "repeatObservations": 4,
                        "oldWorkloadUID": old_uid,
@@ -1006,7 +1015,7 @@ class ControlEdges:
                       ["ROT-01", "ROT-06", "ROT-07", "ROT-08"])
 
     def verify_running_generation(self, pods, image, revision):
-        target = barrier_for(image)
+        target = rollout_for(image)
         for pod in pods:
             require(pod_ready(pod), "runtime verification requires a real ready pod")
             lease = self.h.lease(pod)
@@ -1037,7 +1046,7 @@ class ControlEdges:
             return (old, latest) if (old and old[0]["phase"] == "Superseded"
                                      and old[0]["reason"] == "NewerRotation"
                                      and latest and latest["phase"] == "Deferred"
-                                     and template_barrier(workload) == barrier_for(image)) else False
+                                     and template_rollout(workload) == rollout_for(image)) else False
         old, latest = self.h.wait("new target supersedes deferred old target", observed)
         require({pod_identity(p) for p in self.pods("paused")}
                 == {pod_identity(p) for p in self.old["paused"]},
@@ -1093,7 +1102,7 @@ class ControlEdges:
                     and any(r and r["phase"] == "Pending" for r in rows)):
                 running_name = active[0]["name"]
                 pods = self.pods(running_name)
-                if any(any(key.startswith(BARRIER) for key in p.get("metadata", {}).get("annotations", {}))
+                if any(any(key.startswith(ROLLOUT) for key in p.get("metadata", {}).get("annotations", {}))
                        and not pod_ready(p) and p.get("status", {}).get("phase") == "Running"
                        for p in pods):
                     saw_blocked_pending = True
@@ -1151,7 +1160,7 @@ class ControlEdges:
             row, diagnostic = self.h.wait("real bound replacement blocked/deferred on excluded Node",
                                           deferred)
             require(not row.get("completedAt"), "excluded-node timeout claimed completed restart")
-            self.h.record("already-bound native replacement defers with actual Pod UID/node/minimum",
+            self.h.record("already-bound native replacement defers with actual Pod UID/node/pinned generation",
                           {"record": row, "blockedPod": diagnostic, "excludedNodes": excluded},
                           ["ROT-05", "ROT-09"])
         finally:

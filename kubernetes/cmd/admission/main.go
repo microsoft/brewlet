@@ -10,6 +10,8 @@ import (
 	"github.com/go-logr/logr"
 	api "github.com/microsoft/brewlet/kubernetes/api/v1alpha1"
 	"github.com/microsoft/brewlet/kubernetes/internal/admission"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -30,6 +32,8 @@ func main() {
 	s := runtime.NewScheme()
 	must(corev1.AddToScheme(s))
 	must(api.AddToScheme(s))
+	must(appsv1.AddToScheme(s))
+	must(batchv1.AddToScheme(s))
 	server := webhook.NewServer(webhook.Options{Port: port, CertDir: certDir})
 	m, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{Scheme: s, Metrics: metrics.Options{BindAddress: "0"}, HealthProbeBindAddress: ":8081", WebhookServer: server})
 	must(err)
@@ -41,7 +45,7 @@ func main() {
 		allowed = strings.Split(hosts, ",")
 	}
 	reader := m.GetAPIReader()
-	server.Register("/mutate-pods", &wa.Webhook{Handler: &admission.PodHandler{Mutator: &admission.PodMutator{Reader: reader, AllowedMirrorHosts: allowed}}})
+	server.Register("/mutate-pods", &wa.Webhook{Handler: &admission.PodHandler{Mutator: &admission.PodMutator{Reader: reader, Writer: m.GetClient(), AllowedMirrorHosts: allowed}}})
 	server.Register("/validate-nodeprofiles", &wa.Webhook{Handler: &admission.InventoryHandler{Reader: reader, AllowedMirrorHosts: allowed}})
 	server.Register("/validate-runtimeimages", &wa.Webhook{Handler: &admission.InventoryHandler{Reader: reader, Runtime: true}})
 	server.Register("/validate-retirement-evidence", &wa.Webhook{Handler: &admission.InventoryHandler{Reader: reader, Evidence: true}})

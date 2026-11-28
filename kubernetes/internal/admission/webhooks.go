@@ -31,10 +31,19 @@ func (h *PodHandler) Handle(ctx context.Context, req webhook.Request) webhook.Re
 		return h.ephemeralUpdate(ctx, req, p)
 	}
 	warnings, err := h.Mutator.Mutate(ctx, p)
+	if err == nil {
+		namespace := req.Namespace
+		if namespace == "" {
+			namespace = p.Namespace
+		}
+		err = h.Mutator.Pin(ctx, p, namespace, req.DryRun != nil && *req.DryRun)
+	}
 	if err != nil {
 		var outage *InventoryUnavailable
 		if errors.As(err, &outage) {
-			return webhook.Allowed("inventory outage; node-local execution authorization remains enforced").WithWarnings(outage.Error() + "; Brewlet defaults and scheduling hints were not applied")
+			// A Brewlet Pod cannot start without an exact generation pin, so an
+			// inventory outage fails closed and the creator retries.
+			return webhook.Errored(http.StatusServiceUnavailable, outage)
 		}
 		return webhook.Denied(err.Error())
 	}

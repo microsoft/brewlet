@@ -7,7 +7,7 @@ from pathlib import Path
 import signal
 import time
 
-from control_edges import (ControlEdges, barrier_for, blocked_pod_evidence, restart_record,
+from control_edges import (ControlEdges, rollout_for, blocked_pod_evidence, restart_record,
                            timestamp, verify_pacing)
 import delivery
 from harness import FENCE, ROOT, STORE, Failure, Harness, require
@@ -93,7 +93,7 @@ def exercise(h, control, gate):
         h.wait("actual new cold-runtime approval generation", lambda:
                control.image(rid).get("status", {}).get("generation", 0) > previous)
         image = control.complete_rotation(rid)
-        target = barrier_for(image)
+        target = rollout_for(image)
         require(any(n["name"] == h.node and n["uid"] == h.node_uid
                     for n in image["status"]["rotation"].get("excludedNodes", [])),
                 "old host was not actually excluded from the completed rotation")

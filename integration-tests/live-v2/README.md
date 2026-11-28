@@ -241,11 +241,12 @@ Repeat with `node`, `dotnet` or `php`, after the previous environment is cleaned
 This fixture selector belongs only to the local driver, not Brewlet's generic
 CLI or runtime selection. The runtime-only scenario still requires actual
 TLS delivery, first-use installation, launch/exec/probes, identity and mount
-checks, invalid/epoch/future barriers, real vendor rotation without app
-rebuilding, event/metric joins and production lease/root/claim cleanup.
+checks, admission pin replacement, missing/invalid/epoch/future pins, real
+vendor rotation without app rebuilding, event/metric joins and production
+lease/root/claim cleanup.
 Bound-Pod probes also reject duplicate generation and ID members with
 `InvalidRuntimeGeneration`; successful execution under last-value-wins JSON
-is not accepted as barrier conformance.
+is not accepted as pin conformance.
 It explicitly omits controller/provider cases and the complete-suite callbacks;
 results preserve those omissions. A runtime-only scenario requires an explicit
 fixture and pinned-case omission and cannot silently replace complete coverage.
@@ -297,7 +298,7 @@ cold OnDemand node. A registry proxy preserves TLS verification and registry
 authentication while withholding one fresh runtime layer. Cordoning the old
 host makes native restart-created Pods land on the cold worker. The case holds
 that real transfer beyond a 60-second workload deadline (longer than the shim's
-30-second Create wait), requires Pod UID/node/barrier installation diagnostics
+30-second Create wait), requires Pod UID/node/pinned-generation installation diagnostics
 and concurrency-slot release, then releases the transfer and requires actual
 latest-generation execution without another template patch. Neither protected
 runtime records nor clocks are edited. This is not alternate-architecture or
@@ -561,11 +562,14 @@ The default run fails on any missing protocol, reason, transition or evidence:
 * The Python fixture rotates its approved source without republishing application
   bytes. The old Pod UID/container ID and durable runtime lease stay unchanged,
   old HTTP and exec retain the old Env, an exec spans the rotation, and the
-  old root survives. A new Pod carries an epoch/generation barrier and executes
-  the new approved runtime, with the exact same application image digest.
+  old root survives. A new Pod is pinned by admission to the rotated
+  epoch/generation/digest and executes the new approved runtime, with the
+  exact same application image digest.
+* A server-side dry-run create of a standalone Pod carrying a user-supplied
+  pin is admitted with that pin replaced by the latest approved generation.
 * With mutation bypassed **only for the invocation workload namespace**,
-  already-bound non-root pods reach the real shim and must fail on malformed,
-  wrong-epoch and future-generation barriers with exact reason codes.
+  already-bound non-root pods reach the real shim and must fail on missing,
+  malformed, wrong-epoch and future-generation pins with exact reason codes.
   Separate already-bound root and privilege-escalation requests also bypass
   admission and must fail at the shim, not merely at the webhook.
 * The immutable-filesystem companion proves actual EROFS on runtime-provided,
@@ -616,7 +620,7 @@ The default run fails on any missing protocol, reason, transition or evidence:
 
 The interceptor is part of the default suite, not a mocked API decision. For
 initial debugging only, `--without-pinned-scenarios` selects the positive/
-barrier/cleanup subset and explicitly records the omitted cases as gaps.
+pin/cleanup subset and explicitly records the omitted cases as gaps.
 There are no silent skips. `--timeout 600` is the default per-assertion deadline
 (range 30–1800 seconds); individual builds and commands also have bounds.
 

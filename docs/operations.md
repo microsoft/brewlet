@@ -9,7 +9,7 @@ some workloads on an older source.
 
 The `RuntimeImage`'s Kubernetes UID identifies its inventory epoch. If you
 delete and recreate a `RuntimeImage` with the same name, it gets a new epoch;
-old installed roots and old generation barriers are not reused. Generations
+old installed roots and old generation pins are not reused. Generations
 increase monotonically within an epoch.
 
 Each generation is installed read-only under
@@ -38,8 +38,9 @@ metadata:
 ```
 
 The operator restarts a workload by setting the
-`runtime-generation.brewlet.sh/<id>` barrier annotation on its Pod template, so
-the workload's own rollout strategy replaces its Pods. It does not delete Pods
+`runtime-rollout.brewlet.sh/<id>` trigger annotation on its Pod template, so
+the workload's own rollout strategy replaces its Pods with a new revision that
+admission pins to the new generation. It does not delete Pods
 or change update strategies. By default it restarts up to five workloads at
 once, with a ten-minute progress deadline per workload. Workloads using
 `OnDelete` are reported as not applicable. Paused or partitioned rollouts, and
@@ -58,7 +59,7 @@ the workload to be safe.
 The annotation is the workload owner's consent, so platform operators need no
 patch rights in application namespaces. The chart pairs the operator's patch
 RBAC with a `ValidatingAdmissionPolicy` that only lets the operator advance one
-selected runtime barrier on opted-in Brewlet workloads. It denies all other changes,
+selected runtime rollout trigger on opted-in Brewlet workloads. It denies all other changes,
 creates and deletes, workloads without the annotation, and the
 `kube-system`, `kube-public` and `kube-node-lease` namespaces. The policy
 requires Kubernetes 1.30 or later. To limit restarts to specific namespaces, list
@@ -71,6 +72,34 @@ operator:
     enabled: true
     namespaces: [payments, storefront]
 ```
+
+### Revision pins, rollback and revocation
+
+Admission pins each workload revision (ReplicaSet, StatefulSet/DaemonSet
+ControllerRevision or Job) to one runtime generation when its first Pod is
+created. Scale-out, replacement and rollback Pods of that revision reuse the
+pin, so a rotation never mixes generations inside one revision. `kubectl
+rollout undo` returns to the previous revision's generation, which nodes
+reinstall on demand if needed. `status.history` retains the last 32
+generations; older revisions can no longer start.
+
+To withdraw a bad generation without removing the ID, append it to
+`spec.revokedGenerations`. Revocation is permanent: new Pods pinned to it are
+denied with `RuntimeImageRevoked`, running Pods keep running, and entries
+cannot be removed. Revoking the current generation revokes the ID until you
+roll forward. To reapprove the same digest, increase `spec.approvalRevision`;
+this allocates a new generation rather than un-revoking the old one.
+
+```sh
+kubectl patch runtimeimage java-21 --type merge \
+  -p '{"spec":{"revokedGenerations":[7]}}'
+kubectl get runtimeimage java-21 -o jsonpath='{.status.unavailableRollbackTargets}'
+```
+
+`status.unavailableRollbackTargets`, `RollbackTargetUnavailable` events and
+`brewlet_runtime_unavailable_rollback_targets` list retained revisions whose
+pin is revoked, pruned or from an old epoch. Rolling back to one of them is
+denied; roll forward instead.
 
 ## Observe actual bindings
 

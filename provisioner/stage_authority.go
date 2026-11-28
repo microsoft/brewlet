@@ -10,7 +10,9 @@ import (
 	"github.com/microsoft/brewlet/pkg/node"
 )
 
-func (w *Worker) stage(ctx context.Context, r *api.RuntimeImage) (string, node.Metadata, error) {
+// stage installs r's approved target, or with historical set, the retained
+// generation r was rewritten to by historicalRuntime.
+func (w *Worker) stage(ctx context.Context, r *api.RuntimeImage, historical bool) (string, node.Metadata, error) {
 	completed := errors.New("runtime staging completed")
 	ctx, cancel := context.WithCancelCause(ctx)
 	stopped := make(chan struct{})
@@ -29,7 +31,7 @@ func (w *Worker) stage(ctx context.Context, r *api.RuntimeImage) (string, node.M
 				if err == nil {
 					current, readErr := w.runtime(ctx, r.Name)
 					err = readErr
-					if err == nil && (current.UID != r.UID || current.Status.Generation != r.Status.Generation || current.Status.Digest != r.Status.Digest) {
+					if err == nil && !stagedApproved(current, r, historical) {
 						err = fmt.Errorf("runtime approval changed during installation")
 					}
 				}
@@ -46,7 +48,8 @@ func (w *Worker) stage(ctx context.Context, r *api.RuntimeImage) (string, node.M
 					if readErr == nil {
 						for _, a := range auths {
 							if a.ID == r.Name {
-								if a.Revoked || a.InventoryUID != string(r.UID) || a.Generation != r.Status.Generation || a.Digest != r.Status.Digest {
+								digest, ok := a.Authorizes(r.Status.Generation)
+								if a.Revoked || a.InventoryUID != string(r.UID) || !ok || digest != r.Status.Digest || !historical && a.Generation != r.Status.Generation {
 									readErr = fmt.Errorf("local runtime authorization changed during installation")
 									break
 								}
@@ -79,4 +82,17 @@ func (w *Worker) stage(ctx context.Context, r *api.RuntimeImage) (string, node.M
 	default:
 	}
 	return stage, m, err
+}
+
+// stagedApproved reports whether fresh still approves the generation being
+// staged: the exact target, or a retained, unrevoked historical generation.
+func stagedApproved(fresh, staged *api.RuntimeImage, historical bool) bool {
+	if fresh.UID != staged.UID {
+		return false
+	}
+	if !historical {
+		return fresh.Status.Generation == staged.Status.Generation && fresh.Status.Digest == staged.Status.Digest
+	}
+	g, ok := fresh.GenerationRecord(staged.Status.Generation)
+	return ok && g.Digest == staged.Status.Digest && !fresh.GenerationRevoked(g.Generation)
 }

@@ -62,16 +62,23 @@ def root_path(value):
     return f"{STORE}/{rid}/{uid}/{generation}"
 
 
-def barrier(value):
+def generation_identity(value):
     rid, uid, generation = epoch(value)
     return {"id": rid, "inventoryUID": uid, "generation": generation}
+
+
+def pin(value):
+    digest = value.get("sourceDigest")
+    require(isinstance(digest, str) and bool(re.fullmatch(r"sha256:[a-f0-9]{64}", digest)),
+            "invalid runtime source digest")
+    return dict(generation_identity(value), digest=digest)
 
 
 def recreated(before, after):
     old, new = epoch(before), epoch(after)
     require(old[0] == new[0] and old[1] != new[1] and new[2] == 1,
             "same-name recreation must allocate a new UID and start at generation one")
-    return barrier(before)
+    return pin(before)
 
 
 def timestamp(value):
@@ -266,7 +273,7 @@ def recovery_proof(report, identity, container, *, retained):
     else:
         require(container in snapshots["removedTasks"],
                 "recovery did not observe removal of the drained task lease")
-    return {"taskID": container, "identity": barrier(identity),
+    return {"taskID": container, "identity": generation_identity(identity),
             "retained": retained, "observation": report,
             "proofBoundary": "fresh fenced worker recovery; installed-shim real task/mount evidence"}
 
@@ -401,9 +408,9 @@ class Lifecycle:
             (value if value.get("status", {}).get("generation", 0) > previous else False)
             if (value := self.h.get("runtimeimage", rid)) else False)
 
-    def pod(self, rid, suffix, *, minimum=None):
+    def pod(self, rid, suffix, *, pin=None):
         name = "life-" + suffix + "-" + self.h.run_id
-        obj = self.h.pod(name, "python", bound=True, barrier=minimum)
+        obj = self.h.pod(name, "python", bound=True, pin=pin)
         obj["metadata"]["annotations"]["runtime-image.brewlet.sh/app"] = rid
         container = obj["spec"]["containers"][0]
         container.update(args=["python3", "-c", MAIN], imagePullPolicy="IfNotPresent")
@@ -481,18 +488,18 @@ class Lifecycle:
         name = self.pod(rid, "epoch-new")
         _, new_lease = self.ready(name)
         new = new_lease["runtime"]
-        minimum = recreated(old, new)
+        old_pin = recreated(old, new)
         require(not self.exists(root_path(old)), "new epoch adopted an old-epoch root")
         # Bound and bypass admission to prove the actual shim rejection.
         self.h.bypass_admission()
         try:
-            rejected = self.pod(rid, "old-epoch-barrier", minimum=minimum)
+            rejected = self.pod(rid, "old-epoch-pin", pin=old_pin)
             self.h.no_start(rejected, "RuntimeImageEpochMismatch", timeout=180)
             self.pods.pop(rejected)
         finally:
             self.h.restore_admission()
-        self.h.record("same-name new UID generation one rejects genuine old-epoch barrier",
-                      {"old": old, "new": new, "barrier": minimum}, ["INV-04", "ROT-07"])
+        self.h.record("same-name new UID generation one rejects genuine old-epoch pin",
+                      {"old": old, "new": new, "pin": old_pin}, ["INV-04", "ROT-07"])
         self.drain_pod(name, new_lease)
         self.revoke(rid)
         self.finalize(rid, new)

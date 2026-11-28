@@ -316,7 +316,7 @@ Legend:
 | Eager installation | Pre-pull DaemonSet per runtime ID | **Partial**: second source of truth, no startup fence | `Eager: DaemonSet pre-pulls java-21 only on nodes offering it`; `Eager Java Pod starts from the cached runtime; OnDemand Node Pod pulls it` |
 | OnDemand installation | Kubelet pull on first use | **Reproduced** | Same check: the Node runtime was absent until first use, then pulled in 2.16 s from the local registry |
 | Opt-in restarts after rotation | Manual `kubectl rollout restart` | **Not reproduced**: needs delivery automation or a controller | `rollout restart converges every replica on the rotated runtime` |
-| Generation tracking and minimum-generation barriers | Digests are injected per Pod, with no generation recorded in the template | **Not reproduced**; Brewlet does not promise atomic convergence either | `scale-up after rotation mixes runtime versions inside one ReplicaSet` |
+| Generation tracking and per-revision generation pins | Digests are injected per Pod, with no generation recorded in the template | **Not reproduced**: Brewlet pins one generation per ReplicaSet, so scale-up never mixes generations inside a revision | `scale-up after rotation mixes runtime versions inside one ReplicaSet` |
 | Rollback | Catalog revert plus restart; `rollout undo` is ineffective | **Partial** | `rollout undo keeps the rotated runtime because templates carry no digest`; `catalog rollback plus rollout restart restores the previous runtime` |
 | Inventory of running generations (`taskObservations`) | Read digests from Pod specs | **Partial**: spec only, not node-observed | `inventory from Pod specs identifies the stale runtime digest`; `Pod status omits image-volume digests while ImageVolumeWithDigest is off` |
 | Revocation blocks new starts, does not kill running work | Remove the catalog key or allowlist entry; VAP denies new Pods | **Reproduced** for new Pods | `removing a runtime ID denies new Pods without stopping running Pods`; `native admission rejects new Pods selecting a revoked runtime digest`; `registry revocation leaves the running container serving`; `recovery onto approved runtime` |
@@ -372,13 +372,15 @@ reverting the catalog and restarting again. The harness verifies that this
 restores 21.0.7.
 
 Brewlet takes a different approach. A rotation produces a monotonically
-numbered generation, and, with rotation restarts enabled, opted-in workloads
-get a minimum-generation barrier in their template. Its operator restarts
-workloads still running an older generation and treats missing node reports
-as stale. This provides visibility and opt-in convergence, not an atomic
-switch: different generations can coexist during or after a deferred rollout.
-The barrier is not an exact-version pin, so undoing a template is not a runtime
-rollback mechanism for Brewlet either.
+numbered generation, and admission pins each workload revision to one
+generation, recorded on the ReplicaSet or ControllerRevision. Scale-up after a
+rotation therefore stays on the revision's generation, and `rollout undo`
+returns to the previous revision's generation while it is retained and not
+revoked. With rotation restarts enabled, the operator adds a rollout trigger to
+opted-in templates so they move to a new revision pinned to the new generation,
+and treats missing node reports as stale. This is opt-in convergence, not an
+atomic switch: different revisions, and therefore generations, coexist during
+or after a deferred rollout.
 
 A native platform could use delivery automation or a controller to compare
 running Pods against the catalog and patch templates, plus a convention to

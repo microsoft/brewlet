@@ -24,10 +24,11 @@ type inventoryJournal struct {
 	User             api.User          `json:"user"`
 	Compatibility    api.Compatibility `json:"compatibility"`
 	VolumeMountPaths []string          `json:"volumeMountPaths,omitempty"`
+	ApprovalRevision int64             `json:"approvalRevision,omitempty"`
 }
 
 func journalFor(im *api.RuntimeImage, g int64) inventoryJournal {
-	return inventoryJournal{UID: im.UID, Generation: g, Source: im.Spec.Source.Image, User: im.Spec.User, Compatibility: im.Spec.Compatibility, VolumeMountPaths: slices.Clone(im.Spec.VolumeMountPaths)}
+	return inventoryJournal{UID: im.UID, Generation: g, Source: im.Spec.Source.Image, User: im.Spec.User, Compatibility: im.Spec.Compatibility, VolumeMountPaths: slices.Clone(im.Spec.VolumeMountPaths), ApprovalRevision: im.Spec.ApprovalRevision}
 }
 func encodeJournal(im *api.RuntimeImage, j inventoryJournal) error {
 	data, err := json.Marshal(j)

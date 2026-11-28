@@ -112,8 +112,8 @@ The operator mounts the node at `/host`, plus `/var/lib/containerd` and
 renewed only from fresh approval and ownership reads. A single cross-process
 writer lock prevents competing provisioners. Per-ID locks serialize current
 selection, leases, generation publication, and collection.
-Minimum-generation barriers use strict JSON with unique members and an exact
-positive integer generation; duplicate IDs, epochs or generation members are
+Generation pins use strict JSON with unique members, an exact positive
+integer generation and a digest; duplicate IDs, epochs or generation members are
 invalid rather than last-value-wins. Protected node records use the same shared
 strict decoder, retaining the object-only boundary and rejecting ambiguous
 nested members without converting generation counters through floating point.
@@ -157,7 +157,7 @@ percent of the remaining time for returning its explicit installation result
 instead of consuming that deadline. Hosts must configure the kubelet runtime
 request timeout above the default thirty-second install wait; the pinned local
 kind fixture uses the Kubernetes default two-minute request timeout.
-Admission and the shim share the same strict minimum-generation barrier parser,
+Admission and the shim share the same strict generation pin parser,
 including duplicate/escaped-member and exact-integer rejection.
 An unauthorized ID's marker is removed and logged with the literal profile
 UID/generation only after a fresh ownership check. Stale workers neither remove
@@ -218,9 +218,12 @@ OnDemand node in the participant set. Publication rejects a contradictory
 installation flag rather than inferring root presence from a positive generation.
 Recovery also retains explicit installed history when a failed authorization and
 lost `current` pointer would otherwise make a formerly installed ID look cold.
-A generation barrier on a genuinely uninstalled OnDemand ID still reports
-`RuntimeImageInstalling` and uses the first-use marker. Only an older installed
-current waits as `RuntimeImageUpdating`. Controller deadline diagnostics preserve
+A pin on a genuinely uninstalled OnDemand ID still reports
+`RuntimeImageInstalling` and uses the first-use marker `.requests/<id>@<gen>`.
+A pinned generation that is authorized but not installed, including a retained
+historical generation, is installed from its recorded source without moving
+`current`. Only a pin newer than the local authorization waits as
+`RuntimeImageUpdating`. Controller deadline diagnostics preserve
 a never-started kubelet `StartError` while it is in restart backoff; stale errors
 after actual execution do not turn application failures into deferred installs.
 
@@ -241,7 +244,7 @@ preserved until pool correction.
 
 These recovery behaviors are implemented and covered by focused race/contract
 tests, not yet proven by the complete live recovery matrix. They do not weaken
-per-ID generation barriers or the requirement for genuine cleanup receipts.
+per-ID generation pins or the requirement for genuine cleanup receipts.
 
 Revocation first persists the local authorization tombstone and confirms
 capability withdrawal or a node-wide fence. After all roots drain, the

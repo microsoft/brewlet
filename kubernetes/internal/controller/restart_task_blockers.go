@@ -19,7 +19,7 @@ func olderTaskBlockers(im *api.RuntimeImage, s *api.WorkloadRestart) []api.Resta
 			if !o.Current {
 				reason = "StaleOlderRuntimeTaskObservation"
 			}
-			out = append(out, api.RestartBlockedPod{Name: b.PodName, Namespace: b.PodNamespace, UID: b.PodUID, Node: o.NodeName, Reason: reason, MinimumGeneration: im.Status.Generation})
+			out = append(out, api.RestartBlockedPod{Name: b.PodName, Namespace: b.PodNamespace, UID: b.PodUID, Node: o.NodeName, Reason: reason, PinnedGeneration: b.Generation})
 		}
 	}
 	return out

@@ -84,12 +84,14 @@ platform can use delivery automation or a controller to propagate catalog
 changes into those templates and retain rollback targets.
 
 Brewlet integrates generation tracking, node-observed bindings and opt-in
-rotation restarts. With rotation restarts enabled, its operator sets a
-minimum-generation barrier in opted-in workload templates and uses each
-workload's rollout strategy. This provides visibility and controlled
-convergence, not an atomic switch or a guarantee that every replica always
-runs the same generation. The barrier is not an exact-version pin, and
-`rollout undo` is not a Brewlet runtime rollback mechanism. See
+rotation restarts. Admission pins every workload revision to one runtime
+generation, so all replicas of a revision run the same generation, including
+scale-out and replacement Pods after a rotation. With rotation restarts
+enabled, its operator adds a rollout trigger to opted-in workload templates and
+uses each workload's rollout strategy, so the new revision pins the new
+generation. This provides consistency per revision and controlled convergence,
+not an atomic switch across revisions. `rollout undo` returns to the previous
+revision's pinned generation while it is retained and not revoked. See
 [rotation and cleanup](operations.md#rotate-without-rebuilding-application-bytes).
 
 ## Authorization, restarts and recovery

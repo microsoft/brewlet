@@ -223,7 +223,7 @@ spec:
 ```
 
 `kubectl apply` of a disallowed Deployment is then denied directly. Every
-template update rechecks all selected IDs; the operator's rotation barrier
+template update rechecks all selected IDs; the operator's rotation rollout-trigger
 patch preserves those IDs and therefore remains allowed. CronJobs are covered
 through the Jobs they create. The Pod policy remains the authoritative check.
 

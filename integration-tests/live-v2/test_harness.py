@@ -599,20 +599,29 @@ class SafetyTests(ProjectWork):
         self.assertEqual(instance.profile_object()["spec"]["runtimeImages"],
                          [{"id": h.IDS["python"], "install": "OnDemand"}])
 
-    def test_single_runtime_security_and_barrier_probes_use_the_selected_fixture(self):
+    def admitted_pin_harness(self):
         instance = self.harness(scenario="runtime", pinned=False, local_language="node")
-        instance.initial = {"node": {"metadata": {"generation": 1, "inventoryUID": "epoch"}}}
+        digest = "sha256:" + "a" * 64
+        instance.initial = {"node": {"metadata": {"generation": 1, "inventoryUID": "epoch",
+                                                  "sourceDigest": digest}}}
+        instance.get = mock.Mock(return_value={"status": {"generation": 1, "digest": digest}})
+        pin = {"id": h.IDS["node"], "inventoryUID": "epoch", "generation": 1, "digest": digest}
+        annotations = {"runtime-generation.brewlet.sh/" + h.IDS["node"]: json.dumps(pin)}
+        instance.kubectl = mock.Mock(return_value=subprocess.CompletedProcess(
+            [], 0, json.dumps({"metadata": {"annotations": annotations}}), ""))
+        return instance
+
+    def test_single_runtime_security_and_pin_probes_use_the_selected_fixture(self):
+        instance = self.admitted_pin_harness()
         instance.bypass_admission = mock.Mock()
         instance.restore_admission = mock.Mock()
         instance.apply = mock.Mock()
         instance.no_start = mock.Mock()
-        instance.kubectl = mock.Mock(return_value=subprocess.CompletedProcess(
-            [], 1, "", "InvalidRuntimeGeneration"))
         instance.start_held_exec = mock.Mock(side_effect=RuntimeError("rotation reached"))
         with self.assertRaisesRegex(RuntimeError, "rotation reached"):
-            instance.barriers_and_rotation()
-        self.assertEqual(instance.apply.call_count, 9)
-        self.assertEqual(instance.kubectl.call_count, 2)
+            instance.pins_and_rotation()
+        self.assertEqual(instance.apply.call_count, 10)
+        instance.kubectl.assert_called_once()
         for call in instance.apply.call_args_list:
             pod = call.args[0]
             self.assertEqual(pod["metadata"]["annotations"]["runtime-image.brewlet.sh/app"], h.IDS["node"])
@@ -623,16 +632,28 @@ class SafetyTests(ProjectWork):
                  for call in instance.no_start.call_args_list if call.args[1] == "RootNotSupported"}
         self.assertEqual({"root-bound": ["SEC-02"], "root-group-bound": ["SEC-02"],
                           "root-supplementary-bound": ["SEC-02"]}, roots)
+        self.assertIn(("pin-missing", "RuntimeGenerationPinMissing"),
+                      [call.args[:2] for call in instance.no_start.call_args_list])
+        missing = next(call.args[0] for call in instance.apply.call_args_list
+                       if call.args[0]["metadata"]["name"] == "pin-missing")
+        self.assertFalse(any(key.startswith("runtime-generation.brewlet.sh/")
+                             for key in missing["metadata"]["annotations"]))
 
-    def test_ambiguous_barrier_probe_requires_real_admission_reason_not_generic_failure(self):
-        instance = self.harness(scenario="runtime", pinned=False, local_language="node")
-        instance.initial = {"node": {"metadata": {"generation": 1, "inventoryUID": "epoch"}}}
-        for code, error in ((0, ""), (1, "webhook unavailable"), (1, "unrelated validation failure")):
-            with self.subTest(code=code, error=error):
-                instance.kubectl = mock.Mock(return_value=subprocess.CompletedProcess([], code, "", error))
-                instance.bypass_admission = mock.Mock()
-                with self.assertRaisesRegex(h.Failure, "real admission accepted"):
-                    instance.barriers_and_rotation()
+    def test_user_pin_probe_requires_admission_to_pin_latest_generation(self):
+        key = "runtime-generation.brewlet.sh/" + h.IDS["node"]
+        kept = {"id": h.IDS["node"], "inventoryUID": "user-supplied-epoch", "generation": 101,
+                "digest": "sha256:" + "0" * 64}
+        instance = self.admitted_pin_harness()
+        instance.bypass_admission = mock.Mock()
+        for name, annotations, code, error in (
+                ("denied", {}, 1, "real admission denied"),
+                ("kept", {key: json.dumps(kept)}, 0, "kept a user-supplied pin"),
+                ("absent", {}, 0, "kept a user-supplied pin")):
+            with self.subTest(name):
+                instance.kubectl = mock.Mock(return_value=subprocess.CompletedProcess(
+                    [], code, json.dumps({"metadata": {"annotations": annotations}}), ""))
+                with self.assertRaisesRegex(h.Failure, error):
+                    instance.pins_and_rotation()
                 instance.bypass_admission.assert_not_called()
                 instance.kubectl.assert_called_once()
 
@@ -884,15 +905,16 @@ class ContractTests(ProjectWork):
 
     def test_bound_negative_has_explicit_nonroot_independent_of_admission(self):
         instance = self.harness()
-        barrier = {"id": h.IDS["python"], "inventoryUID": "epoch", "generation": 3}
-        pod = instance.pod("negative", "python", barrier=barrier, bound=True)
+        pin = {"id": h.IDS["python"], "inventoryUID": "epoch", "generation": 3,
+               "digest": "sha256:" + "a" * 64}
+        pod = instance.pod("negative", "python", pin=pin, bound=True)
         self.assertEqual(pod["spec"]["nodeName"], instance.node)
         security = pod["spec"]["containers"][0]["securityContext"]
         self.assertEqual((security["runAsUser"], security["runAsGroup"]), (65532, 65532))
         self.assertFalse(security["allowPrivilegeEscalation"])
         self.assertEqual(security["capabilities"]["drop"], ["ALL"])
         self.assertEqual(json.loads(pod["metadata"]["annotations"][
-            "runtime-generation.brewlet.sh/" + h.IDS["python"]]), barrier)
+            "runtime-generation.brewlet.sh/" + h.IDS["python"]]), pin)
 
     def test_profile_has_explicit_controlplane_pool_and_exact_toleration(self):
         profile = self.harness().profile_object()
@@ -1044,7 +1066,7 @@ class CallbackOrderTests(ProjectWork):
                                 local_language=local_language, pinned=local_language is None)
         calls = []
         for name in ("preflight", "provision_cluster", "prepare_images", "install",
-                     "startup", "application_execution", "barriers_and_rotation",
+                     "startup", "application_execution", "pins_and_rotation",
                      "pinned_revocation", "production_cleanup", "stop_helpers",
                      "diagnostics", "save"):
             setattr(instance, name, mock.Mock(side_effect=lambda name=name: calls.append(name)))
@@ -1099,7 +1121,7 @@ class CallbackOrderTests(ProjectWork):
             self.assertEqual(instance.execute(), 0)
         self.assertEqual(calls, [
             "preflight", "provision_cluster", "prepare_images", "bootstrap_delivery",
-            "install", "admission_contract", "initial_fence", "startup", "profile_cli", "observer_start", "application_execution", "barriers_and_rotation",
+            "install", "admission_contract", "initial_fence", "startup", "profile_cli", "observer_start", "application_execution", "pins_and_rotation",
             "observability", "observer_stop", "durable_generations", "protected_identity", "rotation_participants",
             "filesystem", "accounting", "delivery", "container_roles", "lifecycle",
             "control_edges", "pinned_revocation",
@@ -1124,7 +1146,7 @@ class CallbackOrderTests(ProjectWork):
         self.assertEqual(instance.result["selectedScenario"], "pr")
         self.assertFalse(instance.result["fullAcceptance"])
         for name in ("admission_contract", "initial_fence", "startup", "profile_cli", "application_execution",
-                     "barriers_and_rotation", "observability", "durable_generations",
+                     "pins_and_rotation", "observability", "durable_generations",
                      "protected_identity", "pinned_revocation", "production_cleanup", "destroy"):
             self.assertIn(name, calls)
         self.assertLess(calls.index("durable_generations"), calls.index("protected_identity"))
@@ -1299,7 +1321,7 @@ class CallbackOrderTests(ProjectWork):
                             for gap in instance.result["gaps"]))
         self.assertFalse(instance.result["fullAcceptance"])
         for required in ("bootstrap_delivery", "startup", "application_execution",
-                         "barriers_and_rotation", "observability", "production_cleanup", "destroy"):
+                         "pins_and_rotation", "observability", "production_cleanup", "destroy"):
             self.assertIn(required, calls)
         for omitted in ("control_edges", "before_cleanup", "after_cleanup", "pinned_revocation",
                         "accounting", "delivery", "maven_node", "container_roles", "lifecycle"):

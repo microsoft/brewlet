@@ -19,7 +19,7 @@ administrator-owned ID for an incompatible source or a separately governed
 hold. The workload does not choose a runtime source digest directly.
 
 Deleting and recreating an inventory name creates a new epoch. Old roots,
-leases and minimum-generation barriers do not become valid under the new UID.
+leases and generation pins do not become valid under the new UID.
 
 ## Updating the platform
 

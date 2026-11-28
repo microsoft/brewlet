@@ -94,7 +94,7 @@ Setting `enabled: true` installs, in addition to the operator flags:
   `brewlet-operator.node.brewlet.sh`.
 - A `ValidatingAdmissionPolicy` and binding named
   `<release>-brewlet-rotation-restarts`, with `failurePolicy: Fail`. It lets the
-  operator change only the runtime-generation barrier annotation on opted-in
+  operator change only the `runtime-rollout.brewlet.sh/<id>` trigger annotation on opted-in
   workloads, and enforces `namespaces` and `protectedNamespaces`.
 
 Restarts still require leader election, which the chart always enables. A
@@ -255,8 +255,9 @@ Volume and device mounts outside `/app/` must be listed in the runtime's
 To have the operator restart a workload after a runtime rotation, set
 `brewlet.sh/restart-on-rotation: "true"` on the workload controller's metadata
 (not on its Pod template) and enable `operator.rotationRestarts.enabled`.
-`runtime-generation.brewlet.sh/<id>` is a JSON minimum-generation barrier, not a
-free-form version string. See [public workload annotations](reference.md#public-workload-annotations).
+The operator writes the `runtime-rollout.brewlet.sh/<id>` trigger; the
+`runtime-generation.brewlet.sh/<id>` generation pin is owned by admission and
+cannot be set by users. See [public workload annotations](reference.md#public-workload-annotations).
 
 The chart requires Kubernetes 1.30 or later. Its runtime-selection
 ValidatingAdmissionPolicy installs even when the mutating webhook and rotation
