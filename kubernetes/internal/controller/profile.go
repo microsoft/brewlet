@@ -281,7 +281,8 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 		if err != nil || !policy.Approved(im) {
 			unknown = append(unknown, e.ID)
-		} else {
+		} else if !im.GenerationRevoked(im.Status.Generation) {
+			// A revoked target fences only its own ID, not the node baseline.
 			approved[e.ID] = true
 		}
 	}

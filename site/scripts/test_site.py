@@ -12,6 +12,21 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SiteTests(unittest.TestCase):
+    def test_diagram_libraries_are_included_and_missing_dependency_fails(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp:
+            assets = {name: Path(temp) / name for name in HOOKS.DIAGRAM_ASSETS}
+            files = []
+            with unittest.mock.patch.object(HOOKS, "DIAGRAM_ASSETS", assets), \
+                 unittest.mock.patch.object(HOOKS.File, "generated", side_effect=lambda *args, **kwargs: args[1]):
+                for source in assets.values():
+                    with self.assertRaisesRegex(FileNotFoundError, "npm ci"):
+                        HOOKS.on_files([], object())
+                    source.write_text("library")
+                HOOKS.on_files(files, object())
+            for name in assets:
+                self.assertIn(f"javascripts/{name}", files)
+
     def test_source_links_become_branch_links_without_modifying_draft(self):
         from types import SimpleNamespace
         source = ROOT / "docs/index.md"

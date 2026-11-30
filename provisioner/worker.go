@@ -110,6 +110,17 @@ func authorization(r *api.RuntimeImage, a control.Authority, entry api.RuntimeEn
 	return auth
 }
 
+// revokedTargetState keeps a runtime whose target is revoked schedulable for
+// revisions pinned to a retained, unrevoked generation, in either install mode.
+func revokedTargetState(auth node.Authorization) string {
+	for _, generation := range auth.Generations {
+		if !auth.GenerationRevoked(generation.Generation) {
+			return "available"
+		}
+	}
+	return "failed"
+}
+
 // targetRequested reports a pending install of the approved target, either
 // unpinned or pinned to the target generation.
 func targetRequested(requests []node.Request, id string, target int64) bool {
@@ -225,6 +236,7 @@ func (w *Worker) Reconcile(ctx context.Context) error {
 		}
 	}
 	var failures []error
+	revokedTargetFailures := 0
 	for _, entry := range s.Spec.RuntimeImages {
 		if entry.Install == "" {
 			entry.Install = "Eager"
@@ -371,6 +383,24 @@ func (w *Worker) Reconcile(ctx context.Context) error {
 		if err := w.installHistorical(ctx, r, entry, requests); err != nil {
 			failures = append(failures, err)
 		}
+		if r.GenerationRevoked(r.Status.Generation) {
+			// A revoked target fences only this ID; the node-wide baseline
+			// stays published for every other runtime (§7.1).
+			state := revokedTargetState(auth)
+			auth.State = state
+			if err := w.Store.WriteAuthorization(ctx, auth); err != nil {
+				return err
+			}
+			inventory[entry.ID] = api.NodeRuntime{Install: entry.Install, State: state, InventoryUID: r.UID, Generation: r.Status.Generation, Digest: r.Status.Digest}
+			detail := fmt.Sprintf("%s target generation %d is permanently revoked", entry.ID, r.Status.Generation)
+			if state == "failed" {
+				failures = append(failures, &node.Error{Reason: "RuntimeImageRevoked", Detail: detail})
+				revokedTargetFailures++
+			} else {
+				log.Printf("RuntimeImageRevoked: %s; retained generations stay startable for pinned revisions", detail)
+			}
+			continue
+		}
 		if needed {
 			m, _, currentErr := w.Store.Current(ctx, entry.ID)
 			usableCurrent := currentErr == nil && m.InventoryUID == string(r.UID) &&
@@ -497,6 +527,13 @@ func (w *Worker) Reconcile(ctx context.Context) error {
 		}
 	}
 	if len(failures) > 0 {
+		// A revoked target fences only its own ID (§7.1): when it is the only
+		// failure, every other runtime and the node-wide baseline are published.
+		if revokedTargetFailures == len(failures) {
+			if err := w.publish(ctx, inventory); err != nil {
+				failures = append(failures, err)
+			}
+		}
 		return errors.Join(failures...)
 	}
 	if err := w.publish(ctx, inventory); err != nil {

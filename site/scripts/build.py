@@ -49,7 +49,7 @@ def notices():
              "https://creativecommons.org/publicdomain/zero/1.0/\n",
              "The main website's attribution snapshot below covers vendor browser\n"
              "assets of the same pinned Material version. Some listed assets are\n"
-             "not used by this preview (no external fonts or Mermaid are loaded).\n",
+             "not used by this preview (no external fonts are loaded).\n",
              (SITE / "NOTICE.txt").read_text()]
     for name, distribution in sorted(distributions.items()):
         parts.append(f"\n{name} {distribution.version}\n{'-' * len(name)}\n")

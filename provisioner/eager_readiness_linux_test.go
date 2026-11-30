@@ -5,6 +5,8 @@ package provisioner
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	api "github.com/microsoft/brewlet/kubernetes/api/v1alpha1"
@@ -223,5 +225,46 @@ func TestBaselineWithdrawalCannotMutateReplacementClaim(t *testing.T) {
 	after := readinessNode(t, w)
 	if before.ResourceVersion != after.ResourceVersion || after.Labels[api.RuntimeLabel] != "ready" {
 		t.Fatal("failed withdrawal fence mutated the Node")
+	}
+}
+
+func TestRevokedEagerTargetFencesOnlyItsRuntime(t *testing.T) {
+	for _, rollback := range []bool{true, false} {
+		t.Run(fmt.Sprint(rollback), func(t *testing.T) {
+			w, _ := recoveryFixture(t, map[string]string{"static": "Eager"}, false)
+			w.Platforms = fixturePlatforms{}
+			w.Installer = new(neverInstall)
+			ctx := context.Background()
+			r := new(api.RuntimeImage)
+			if err := w.Client.Get(ctx, client.ObjectKey{Name: "static"}, r); err != nil {
+				t.Fatal(err)
+			}
+			r.Status.History = []api.GenerationRecord{{Generation: 2, Digest: r.Status.Digest, SourceImage: r.Status.SourceImage}}
+			if rollback {
+				older := "sha256:" + strings.Repeat("a", 64)
+				r.Status.History = append([]api.GenerationRecord{{Generation: 1, Digest: older, SourceImage: "registry.example.com/static@" + older}}, r.Status.History...)
+			}
+			r.Spec.RevokedGenerations = []int64{2}
+			if err := w.Client.Update(ctx, r); err != nil {
+				t.Fatal(err)
+			}
+			err := w.Reconcile(ctx)
+			n := readinessNode(t, w)
+			if n.Labels[api.RuntimeLabel] != "ready" || control.StartupFenced(n) {
+				t.Fatal("revoked target withdrew node-wide readiness", n.Labels, err)
+			}
+			want := "failed"
+			if rollback {
+				want = "available"
+				if err != nil {
+					t.Fatal("revoked target with a rollback generation failed reconcile", err)
+				}
+			} else if err == nil {
+				t.Fatal("revoked-only target hid its failure")
+			}
+			if got := n.Labels["brewlet.sh/runtime.static"]; got != want {
+				t.Fatalf("runtime label %q, want %q", got, want)
+			}
+		})
 	}
 }

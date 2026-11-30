@@ -80,17 +80,34 @@ ControllerRevision or Job) to one runtime generation when its first Pod is
 created. Scale-out, replacement and rollback Pods of that revision reuse the
 pin, so a rotation never mixes generations inside one revision. `kubectl
 rollout undo` returns to the previous revision's generation, which nodes
-reinstall on demand if needed. `status.history` retains the last 32
-generations; older revisions can no longer start.
+reinstall on demand if needed. `status.history` retains the latest 32
+generations plus every older generation referenced by a retained workload
+revision. Older unreferenced entries may be pruned and can no longer be started.
+`status.unavailableRollbackTargets` lists up to 256 unavailable revisions. If
+the list is incomplete, `status.unavailableRollbackTargetsTruncated` is true
+and `status.unavailableRollbackTargetCounts` plus the
+`brewlet_runtime_unavailable_rollback_targets` metric report the full counts.
 
 To withdraw a bad generation without removing the ID, append it to
-`spec.revokedGenerations`. Revocation is permanent: new Pods pinned to it are
-denied with `RuntimeImageRevoked`, running Pods keep running, and entries
-cannot be removed. Revoking the current generation revokes the ID until you
-roll forward. To reapprove the same digest, increase `spec.approvalRevision`;
-this allocates a new generation rather than un-revoking the old one.
+`spec.revokedGenerations`. Admission refuses the change with
+`RuntimeImageReferenced` while any retained ReplicaSet, ControllerRevision,
+Job or running Pod still pins that generation, and lists the referencing
+objects; roll those workloads forward and delete the old revisions first.
+Generations that were never allocated cannot be revoked. Once accepted,
+revocation is permanent: new Pods pinned to it are denied with
+`RuntimeImageRevoked`, running Pods keep running, and entries cannot be
+removed. Revoking the current generation blocks admission of new
+revisions until you roll forward; Brewlet never falls back to an older
+generation. Existing revisions pinned to other, unrevoked generations remain
+usable: the node stays schedulable for other runtimes, the runtime's label
+stays `available` while older generations can still start, and nodes keep
+those generations on disk. To reapprove the same digest, increase `spec.approvalRevision`; this
+allocates a new generation rather than un-revoking the old one.
 
 ```sh
+kubectl get rs,controllerrevisions,jobs,pods -A -o json | \
+  jq -r '.items[] | select(.metadata.annotations["runtime-generation.brewlet.sh/java-21"]) |
+    "\(.kind) \(.metadata.namespace)/\(.metadata.name) \(.metadata.annotations["runtime-generation.brewlet.sh/java-21"])"'
 kubectl patch runtimeimage java-21 --type merge \
   -p '{"spec":{"revokedGenerations":[7]}}'
 kubectl get runtimeimage java-21 -o jsonpath='{.status.unavailableRollbackTargets}'
@@ -98,8 +115,15 @@ kubectl get runtimeimage java-21 -o jsonpath='{.status.unavailableRollbackTarget
 
 `status.unavailableRollbackTargets`, `RollbackTargetUnavailable` events and
 `brewlet_runtime_unavailable_rollback_targets` list retained revisions whose
-pin is revoked, pruned or from an old epoch. Rolling back to one of them is
-denied; roll forward instead.
+pin is revoked, pruned or from an old epoch. Because referenced generations
+cannot be revoked or pruned and a referenced `RuntimeImage` cannot be deleted,
+this list normally stays empty; entries indicate that admission was bypassed.
+Rolling back to one of them is denied; roll forward instead.
+
+Deleting a `RuntimeImage` (directly or with `brewlet k8s runtime remove`) is
+likewise refused while any revision or Pod pins one of its generations, even
+with `--force`. Because the webhook fails closed, deletion also waits for
+admission to be available.
 
 ## Observe actual bindings
 

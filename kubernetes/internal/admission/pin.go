@@ -63,9 +63,12 @@ func checkPin(pin node.Pin, r *api.RuntimeImage) error {
 }
 
 func latestPin(r *api.RuntimeImage) (node.Pin, error) {
-	g, ok := r.LatestGeneration()
+	g, ok := r.ApprovedTargetGeneration()
 	if !ok {
-		return node.Pin{}, fmt.Errorf("RuntimeGenerationUnavailable: %s has no approved, non-revoked generation", r.Name)
+		if r.GenerationRevoked(r.Status.Generation) {
+			return node.Pin{}, fmt.Errorf("RuntimeImageRevoked: %s target generation %d is permanently revoked; approve a new generation before creating a revision", r.Name, r.Status.Generation)
+		}
+		return node.Pin{}, fmt.Errorf("RuntimeGenerationUnavailable: %s has no retained approved target generation", r.Name)
 	}
 	return node.Pin{ID: r.Name, InventoryUID: string(r.UID), Generation: g.Generation, Digest: g.Digest}, nil
 }

@@ -338,6 +338,34 @@ func TestUninstalledPinReportsInstallingAndRequestsExactGeneration(t *testing.T)
 	}
 }
 
+func TestEagerRollbackPastRevokedTargetRequestsPinnedGeneration(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	a := testAuthorization()
+	older := AuthorizedGeneration{Generation: 1, Digest: a.Digest}
+	a.Generation, a.Digest = 3, "sha256:"+strings.Repeat("c", 64)
+	a.Generations = []AuthorizedGeneration{older, {Generation: 2, Digest: "sha256:" + strings.Repeat("b", 64)}}
+	a.RevokedGenerations = []int64{3}
+	a.Install = "Eager"
+	if err := s.WriteAuthorization(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	for _, gen := range []int64{2, 1} {
+		_, _, err := s.Resolve(ctx, a.ID, "k8s.io", "rollback-"+strconv.FormatInt(gen, 10), pinFor(a, gen), 100*time.Millisecond)
+		if reason(err) != "RuntimeImageInstalling" {
+			t.Fatalf("rollback to generation %d past a revoked Eager target: %v", gen, err)
+		}
+	}
+	requests, err := s.Requests()
+	if err != nil || len(requests) != 2 {
+		t.Fatalf("rollback pins were not requested: %v, %v", requests, err)
+	}
+	_, _, err = s.Resolve(ctx, a.ID, "k8s.io", "revoked", &Pin{ID: a.ID, InventoryUID: a.InventoryUID, Generation: 3, Digest: a.Digest}, time.Millisecond)
+	if reason(err) != "RuntimeImageRevoked" {
+		t.Fatalf("revoked target pin started: %v", err)
+	}
+}
+
 func TestEpochMismatchBeforeInstall(t *testing.T) {
 	s := testStore(t)
 	a := testAuthorization()

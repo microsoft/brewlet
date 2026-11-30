@@ -259,6 +259,16 @@ func (s *Store) Collect(ctx context.Context, id string, grace time.Duration, evi
 	if err != nil || gen < 1 || strconv.FormatInt(gen, 10) != parts[1] {
 		return fmt.Errorf("unsafe current generation during collection")
 	}
+	// Authorized, unrevoked generations stay installed so that pinned revisions
+	// (including rollbacks) can start without reinstalling them.
+	var auth Authorization
+	retained := func(uid string, gen int64) bool { return false }
+	if err := s.read(filepath.Join(base, "authorization.json"), &auth); err == nil && !auth.Revoked && auth.ID == id && auth.validGenerations() {
+		retained = func(uid string, gen int64) bool {
+			_, ok := auth.Authorizes(gen)
+			return ok && uid == auth.InventoryUID
+		}
+	}
 	epochs, err := os.ReadDir(base)
 	if err != nil {
 		return err
@@ -281,6 +291,13 @@ func (s *Store) Collect(ctx context.Context, id string, grace time.Duration, evi
 			}
 			rel := filepath.Join(epoch.Name(), generation.Name())
 			if rel == current || leased[rel] {
+				continue
+			}
+			if retained(epoch.Name(), gen) {
+				// A stale retirement must not shorten grace if authority is later withdrawn.
+				if err := os.Remove(s.retirementName(id, epoch.Name(), gen)); err != nil && !os.IsNotExist(err) {
+					return err
+				}
 				continue
 			}
 			dir := filepath.Join(base, rel)

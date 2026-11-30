@@ -59,8 +59,9 @@ type RuntimeImageSpec struct {
 	ApprovalRevision int64 `json:"approvalRevision,omitempty"`
 }
 
-// MaxGenerationHistory bounds status.history. Older generations become
-// unavailable to retained workload revisions.
+// MaxGenerationHistory is the minimum recent generation window retained in
+// status.history. Older generations referenced by retained workload revisions
+// are kept as well.
 const MaxGenerationHistory = 32
 
 // GenerationRecord is one approved generation of the current inventory epoch.
@@ -82,6 +83,11 @@ type RollbackTarget struct {
 	Workload   string    `json:"workload,omitempty"`
 	Generation int64     `json:"generation"`
 	Reason     string    `json:"reason"`
+}
+
+type RollbackTargetCount struct {
+	Reason string `json:"reason"`
+	Count  int32  `json:"count"`
 }
 type RotationNode struct {
 	Name               string       `json:"name"`
@@ -118,8 +124,11 @@ type RuntimeImageStatus struct {
 	// History lists approved generations of this epoch, newest last.
 	History []GenerationRecord `json:"history,omitempty"`
 	// UnavailableRollbackTargets lists retained workload revisions pinned to a
-	// revoked or unavailable generation.
-	UnavailableRollbackTargets []RollbackTarget `json:"unavailableRollbackTargets,omitempty"`
+	// revoked or unavailable generation. The list is bounded; counts cover all
+	// targets when UnavailableRollbackTargetsTruncated is true.
+	UnavailableRollbackTargets          []RollbackTarget      `json:"unavailableRollbackTargets,omitempty"`
+	UnavailableRollbackTargetCounts     []RollbackTargetCount `json:"unavailableRollbackTargetCounts,omitempty"`
+	UnavailableRollbackTargetsTruncated bool                  `json:"unavailableRollbackTargetsTruncated,omitempty"`
 }
 
 // GenerationRecord returns the approved record for generation.
@@ -143,8 +152,7 @@ func (r *RuntimeImage) GenerationRevoked(generation int64) bool {
 	return ok && g.Revoked
 }
 
-// LatestGeneration is the newest approved, non-revoked generation: the one a
-// new workload revision is pinned to.
+// LatestGeneration returns the newest retained, non-revoked generation.
 func (r *RuntimeImage) LatestGeneration() (GenerationRecord, bool) {
 	for i := len(r.Status.History) - 1; i >= 0; i-- {
 		if g := r.Status.History[i]; !r.GenerationRevoked(g.Generation) {
@@ -152,6 +160,13 @@ func (r *RuntimeImage) LatestGeneration() (GenerationRecord, bool) {
 		}
 	}
 	return GenerationRecord{}, false
+}
+
+// ApprovedTargetGeneration returns the current target only when it is retained
+// and not revoked. New revisions must not fall back to an older generation.
+func (r *RuntimeImage) ApprovedTargetGeneration() (GenerationRecord, bool) {
+	g, ok := r.GenerationRecord(r.Status.Generation)
+	return g, ok && g.Digest == r.Status.Digest && !r.GenerationRevoked(g.Generation)
 }
 
 type WorkloadGenerationCount struct {

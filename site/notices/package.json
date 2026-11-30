@@ -10,7 +10,9 @@
     "escape-html": "1.0.3",
     "focus-visible": "5.2.1",
     "lunr": "2.3.9",
+    "mermaid": "11.17.2",
     "rxjs": "7.8.2",
+    "svg-pan-zoom": "3.6.2",
     "tslib": "2.8.1"
   }
 }

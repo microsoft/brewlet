@@ -91,7 +91,9 @@ func stagedApproved(fresh, staged *api.RuntimeImage, historical bool) bool {
 		return false
 	}
 	if !historical {
-		return fresh.Status.Generation == staged.Status.Generation && fresh.Status.Digest == staged.Status.Digest
+		return fresh.Status.Generation == staged.Status.Generation &&
+			fresh.Status.Digest == staged.Status.Digest &&
+			!fresh.GenerationRevoked(staged.Status.Generation)
 	}
 	g, ok := fresh.GenerationRecord(staged.Status.Generation)
 	return ok && g.Digest == staged.Status.Digest && !fresh.GenerationRevoked(g.Generation)

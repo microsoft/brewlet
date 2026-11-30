@@ -33,8 +33,10 @@ General Public License.
 
 LICENSE_FALLBACKS = {
     "delegate": "licenses/zenorocha-mit.txt",
+    "fastdom": "licenses/fastdom-mit.txt",
     "good-listener": "licenses/zenorocha-mit.txt",
     "select": "licenses/zenorocha-mit.txt",
+    "strictdom": "licenses/strictdom-mit.txt",
 }
 EXTRA_LICENSES = {
     "focus-visible": ["licenses/w3c-software-document-2015.txt"],

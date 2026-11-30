@@ -414,7 +414,10 @@ func (s *Store) resolveLocked(id, namespace, task string, pin *Pin, mounts *Task
 		}
 		m, root, err = s.generation(id, a, pin.InventoryUID, pin.Generation, true)
 		if os.IsNotExist(err) {
-			if target, ok := a.Target(); ok && a.Install == "Eager" && target.Generation == pin.Generation {
+			// Eager installation converges only the approved target; any other
+			// pinned generation, including a rollback past a revoked target, is
+			// requested explicitly.
+			if a.Install == "Eager" && pin.Generation == a.Generation {
 				return Lease{}, "", "RuntimeImageUpdating", nil
 			}
 			return Lease{}, "", "RuntimeImageInstalling", s.request(requestName(id, pin.Generation))

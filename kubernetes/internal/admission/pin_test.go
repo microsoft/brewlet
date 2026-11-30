@@ -55,7 +55,18 @@ func addGeneration(t *testing.T, c client.Client, g int64) {
 		t.Fatal(err)
 	}
 	digest := fmt.Sprintf("sha256:%064d", g)
+	source := "registry.example.com/runtime@" + digest
+	r.Spec.Source.Image = source
+	r.Generation++
 	r.Status.History = append(r.Status.History, api.GenerationRecord{Generation: g, Digest: digest, SourceImage: "registry.example.com/runtime@" + digest})
+	r.Status.Generation = g
+	r.Status.Digest = digest
+	r.Status.SourceImage = source
+	for i := range r.Status.Conditions {
+		if r.Status.Conditions[i].Type == "Approved" {
+			r.Status.Conditions[i].ObservedGeneration = r.Generation
+		}
+	}
 	if err := c.Update(context.Background(), r); err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +100,23 @@ func TestRevisionPinIsPersistedAndReusedAcrossNewerGenerations(t *testing.T) {
 	ownedBy(next, "ReplicaSet", "apps/v1", replicaSet(t, c, "web-2", nil))
 	if err := m.Pin(ctx, next, "default", false); err != nil || podPinOf(t, next).Generation != 8 {
 		t.Fatalf("new revision did not pin the latest generation: %v %s", err, next.Annotations[pinKey])
+	}
+}
+
+func TestRevokedCurrentTargetDoesNotFallBackToOlderGeneration(t *testing.T) {
+	m, p := setup(t)
+	c := m.Reader.(client.Client)
+	addGeneration(t, c, 8)
+	r := new(api.RuntimeImage)
+	if err := c.Get(context.Background(), client.ObjectKey{Name: "python-3.12"}, r); err != nil {
+		t.Fatal(err)
+	}
+	r.Spec.RevokedGenerations = []int64{8}
+	if err := c.Update(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Pin(context.Background(), p, "default", false); err == nil || !strings.HasPrefix(err.Error(), "RuntimeImageRevoked:") {
+		t.Fatalf("new Pod admission fell back from revoked target to an older generation: %v", err)
 	}
 }
 

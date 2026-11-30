@@ -122,7 +122,6 @@ spec:
                 rotationCompletedAt: {type: string, format: date-time}
                 history:
                   type: array
-                  maxItems: 32
                   x-kubernetes-list-type: map
                   x-kubernetes-list-map-keys: [generation]
                   items:
@@ -148,6 +147,15 @@ spec:
                       workload: {type: string}
                       generation: {type: integer, format: int64, minimum: 1}
                       reason: {type: string}
+                unavailableRollbackTargetCounts:
+                  type: array
+                  items:
+                    type: object
+                    required: [reason, count]
+                    properties:
+                      reason: {type: string}
+                      count: {type: integer, format: int32, minimum: 0}
+                unavailableRollbackTargetsTruncated: {type: boolean}
                 taskObservations:
                   type: array
                   x-kubernetes-list-type: map

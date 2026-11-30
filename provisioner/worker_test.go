@@ -205,6 +205,7 @@ func TestAuthorizationCarriesRetainedAndRevokedGenerations(t *testing.T) {
 	if digest, ok := a.Authorizes(2); !ok || digest != d("b") {
 		t.Fatalf("retained generation not authorized: %+v", a)
 	}
+
 	if _, ok := a.Authorizes(1); ok || !a.GenerationRevoked(1) {
 		t.Fatalf("revoked generation authorized: %+v", a)
 	}
@@ -228,11 +229,36 @@ func TestAuthorizationCarriesRetainedAndRevokedGenerations(t *testing.T) {
 	if stagedApproved(r, h, true) {
 		t.Fatal("revocation during staging not observed")
 	}
+	r.Spec.RevokedGenerations = append(r.Spec.RevokedGenerations, 3)
+	if stagedApproved(r, r, false) {
+		t.Fatal("revoked current target remained eligible for staging")
+	}
 	requests := []node.Request{{ID: "python", Generation: 2}}
 	if targetRequested(requests, "python", 3) {
 		t.Fatal("historical request treated as target install")
 	}
 	if !targetRequested(append(requests, node.Request{ID: "python", Generation: 3}), "python", 3) {
 		t.Fatal("pinned target request ignored")
+	}
+}
+
+func TestRevokedTargetAvailabilityRequiresAnUnrevokedHistoricalGeneration(t *testing.T) {
+	digest := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+	r := &api.RuntimeImage{ObjectMeta: metav1.ObjectMeta{Name: "runtime", UID: "epoch"}}
+	r.Status.Generation, r.Status.Digest = 2, digest("b")
+	r.Status.History = []api.GenerationRecord{
+		{Generation: 1, Digest: digest("a")},
+		{Generation: 2, Digest: digest("b")},
+	}
+	r.Spec.RevokedGenerations = []int64{2}
+	for _, install := range []string{"OnDemand", "Eager"} {
+		auth := authorization(r, control.Authority{}, api.RuntimeEntry{ID: r.Name, Install: install}, "installing")
+		if got := revokedTargetState(auth); got != "available" {
+			t.Fatalf("historical %s generation not kept schedulable for rollback: %q", install, got)
+		}
+		auth.Generations = nil
+		if got := revokedTargetState(auth); got != "failed" {
+			t.Fatalf("revoked-only %s runtime advertised: %q", install, got)
+		}
 	}
 }

@@ -8,13 +8,23 @@ and responsive navigation require no npm runtime package, remote font or CDN.
 The Devoxx Belgium 2026 section carries over the recording, slides and local
 thumbnail from `brewlet-0.x-java`.
 
-MkDocs Material supplies the searchable documentation at `/docs/`. Its direct
-dependencies are pinned in `site/requirements.txt`. The configured production
+MkDocs Material supplies the searchable documentation at `/docs/`, including
+Mermaid diagrams rendered by the locally bundled Mermaid JavaScript. Python
+dependencies are pinned in `site/requirements.txt`; the renderer is pinned in
+`site/notices/package-lock.json`. The configured production
 `site_url` also generates canonical page URLs and the documentation sitemap at
 `https://brewlet.sh/docs/sitemap.xml`, which can be submitted to Google Search
 Console after deployment. The comparison
 draft is rendered without modifying its source; repository-file links become
 branch-specific GitHub source links through the documented hook.
+
+Diagrams use an inline Mermaid SVG viewer with locally bundled `svg-pan-zoom`.
+Drag to pan, use the zoom buttons, or choose Fit to restore the full diagram.
+Focus the diagram to pan with arrow keys, zoom with `+` / `-`, and fit with `0`.
+Page scrolling remains available over the viewer; the mouse wheel does not zoom.
+The toolbar also links to the original SVG in a new tab.
+`docs/javascripts/brewlet-mermaid.js` renders the SVGs without a remote service;
+both browser libraries are pinned in `site/notices/package-lock.json`.
 
 Documentation navigation state lives in `docs/javascripts/brewlet-nav.js`.
 `site/overrides/main.html` loads it synchronously after the navigation markup,
@@ -52,6 +62,7 @@ so fetch tags first (`git fetch --tags`).
 ```sh
 python3 -m venv site/.venv
 site/.venv/bin/python -m pip install -r site/requirements.txt
+npm ci --ignore-scripts --prefix site/notices
 make site-build SITE_PYTHON=site/.venv/bin/python
 python3 -m http.server 8080 --bind 127.0.0.1 --directory site/_site
 ```

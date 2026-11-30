@@ -51,7 +51,8 @@ Explicit OCI platforms are producer assertions; they do not schedule Pods.
 Selections are immutable after a container is declared. A future managed
 ephemeral name may be reserved before adding it through the ephemeral-container
 subresource. Every Pod of a ReplicaSet, ControllerRevision or Job reuses the pin
-admission recorded on that revision; standalone Pods pin the latest generation.
+admission recorded on that revision; standalone Pods pin the current allocated
+generation when it is not revoked.
 A pin's epoch must match, its generation must be retained in
 `status.history` and not revoked, and its digest must match the approved
 generation. Duplicate/escaped duplicate JSON members are rejected.

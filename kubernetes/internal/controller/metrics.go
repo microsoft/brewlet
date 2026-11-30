@@ -76,12 +76,18 @@ func (m *RuntimeMetrics) Collect(ch chan<- prometheus.Metric) {
 				}
 			}
 		}
-		rollbacks := map[string]int{}
-		for _, t := range im.Status.UnavailableRollbackTargets {
-			rollbacks[t.Reason]++
-		}
-		for reason, n := range rollbacks {
-			ch <- prometheus.MustNewConstMetric(m.rollbacks, prometheus.GaugeValue, float64(n), im.Name, string(im.UID), reason)
+		if len(im.Status.UnavailableRollbackTargetCounts) > 0 {
+			for _, count := range im.Status.UnavailableRollbackTargetCounts {
+				ch <- prometheus.MustNewConstMetric(m.rollbacks, prometheus.GaugeValue, float64(count.Count), im.Name, string(im.UID), count.Reason)
+			}
+		} else {
+			rollbacks := map[string]int{}
+			for _, t := range im.Status.UnavailableRollbackTargets {
+				rollbacks[t.Reason]++
+			}
+			for reason, n := range rollbacks {
+				ch <- prometheus.MustNewConstMetric(m.rollbacks, prometheus.GaugeValue, float64(n), im.Name, string(im.UID), reason)
+			}
 		}
 		reasons := map[string]int{}
 		for _, n := range im.Status.Rotation.ExcludedNodes {

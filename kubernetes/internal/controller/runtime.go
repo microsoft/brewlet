@@ -142,6 +142,9 @@ func (r *RuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		im.Status.Rotation = api.RotationStatus{Generation: im.Status.Generation, Digest: digest}
 		im.Status.RotationCompletedAt = nil
 		syncGenerationHistory(im, metav1.Now())
+		if err := r.pruneGenerationHistory(ctx, im); err != nil {
+			return ctrl.Result{}, err
+		}
 		runtimeCondition(im, "Approved", "Approved", "administrator-approved immutable source", metav1.ConditionTrue)
 		runtimeCondition(im, "RotationComplete", "RotationProgressing", "target persisted; awaiting node observations", metav1.ConditionFalse)
 		if _, err := r.collectRevocationTargets(ctx, im); err != nil {
@@ -173,9 +176,15 @@ func (r *RuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if c == nil || c.Status != metav1.ConditionTrue || c.ObservedGeneration != im.Generation {
 		runtimeCondition(im, "Approved", "Approved", "administrator-approved immutable source", metav1.ConditionTrue)
 		syncGenerationHistory(im, metav1.Now())
+		if err := r.pruneGenerationHistory(ctx, im); err != nil {
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{RequeueAfter: time.Second}, r.Status().Update(ctx, im)
 	}
 	if revokedNow := syncGenerationHistory(im, metav1.Now()); revokedNow != nil {
+		if err := r.pruneGenerationHistory(ctx, im); err != nil {
+			return ctrl.Result{}, err
+		}
 		if err := r.Status().Update(ctx, im); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -483,10 +492,6 @@ func syncGenerationHistory(im *api.RuntimeImage, now metav1.Time) []int64 {
 			revoked = append(revoked, h.Generation)
 			changed = true
 		}
-	}
-	if extra := len(im.Status.History) - api.MaxGenerationHistory; extra > 0 {
-		im.Status.History = slices.Delete(im.Status.History, 0, extra)
-		changed = true
 	}
 	if !changed {
 		return nil
