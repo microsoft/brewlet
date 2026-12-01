@@ -113,7 +113,8 @@ class AdmissionContractTests(unittest.TestCase):
 
 class AdmissionAvailabilityTests(unittest.TestCase):
     def harness(self, *, allow_delete=False):
-        state = {"policy": "Fail", "upgrades": [], "scales": []}
+        state = {"policy": "Fail", "upgrades": [], "scales": [],
+                 "pods": [{"metadata": {"labels": {"app.kubernetes.io/name": "brewlet-admission"}}}]}
         deployment = {"metadata": {"uid": "admission-uid",
                                    "annotations": {"meta.helm.sh/release-name": "private",
                                                    "meta.helm.sh/release-namespace": "private-system"}},
@@ -124,6 +125,8 @@ class AdmissionAvailabilityTests(unittest.TestCase):
                 return deployment
             if kind == "endpoints":
                 return {"subsets": []}
+            if kind == "pods":
+                return {"items": state["pods"]}
             if kind == "runtimeimage":
                 return {"status": {"generation": 2}}
             if kind == "validatingwebhookconfigurations":
@@ -172,7 +175,11 @@ class AdmissionAvailabilityTests(unittest.TestCase):
             pod=Mock(return_value={"kind": "Pod", "spec": {"runtimeClassName": "brewlet"}}),
             profile_object=Mock(return_value={"kind": "NodeProfile", "metadata": {"name": "profile"}}),
             wait_inventory_admission=Mock(), record=Mock())
-        h.wait = lambda _, predicate, **kwargs: self.assertTrue(predicate())
+        def wait(_, predicate, **kwargs):
+            self.assertFalse(predicate())
+            state["pods"] = []
+            self.assertTrue(predicate())
+        h.wait = wait
         return h, state
 
     def test_outage_probe_restores_admission_and_original_policy(self):

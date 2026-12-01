@@ -200,9 +200,15 @@ def availability(h):
 
         def no_endpoints():
             endpoints = h.get("endpoints", "brewlet-admission", h.control_namespace, absent=True)
-            return not any(subset.get("addresses") for subset in (endpoints or {}).get("subsets", []))
+            if any(subset.get("addresses") for subset in (endpoints or {}).get("subsets", [])):
+                return False
+            # The API server may reuse a keep-alive connection to a terminating endpoint.
+            pods = h.get("pods", namespace=h.control_namespace)["items"]
+            return not any(pod.get("metadata", {}).get("labels", {}).get(
+                "app.kubernetes.io/name") == "brewlet-admission" for pod in pods)
 
-        h.wait("private admission service has no ready endpoints", no_endpoints, timeout=120)
+        h.wait("private admission service has no ready endpoints or admission pod",
+               no_endpoints, timeout=120)
         runtime_id = IDS[h.probe_language]
         runtime = h.get("runtimeimage", runtime_id)
         generation = runtime.get("status", {}).get("generation")
