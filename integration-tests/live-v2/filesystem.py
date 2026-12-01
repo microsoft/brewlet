@@ -3,7 +3,7 @@
 import copy
 import json
 
-from harness import IDS, require
+from harness import Failure, IDS, require
 
 
 PROBE = r"""
@@ -27,6 +27,19 @@ print(json.dumps({'uid': os.getuid(), 'gid': os.getgid(), 'denied': denied,
 """
 
 
+def initial_output(h, name, argv):
+    lines = h.kubectl("logs", "-n", h.namespace, name).stdout.splitlines()
+    prefix = "brewlet-runtime-entrypoint argv="
+    require(len(lines) == 2 and lines[0].startswith(prefix),
+            "unexpected runtime ENTRYPOINT or probe output for " + name + ": " + repr(lines))
+    try:
+        observed = json.loads(lines[0][len(prefix):])
+    except json.JSONDecodeError as error:
+        raise Failure("invalid runtime ENTRYPOINT diagnostic for " + name) from error
+    require(observed == argv, "unexpected runtime ENTRYPOINT argv for " + name + ": " + repr(observed))
+    return lines[1]
+
+
 def execute(h):
     require("python" in h.languages, "filesystem proof requires the explicit Python fixture")
     def delete(name):
@@ -37,13 +50,14 @@ def execute(h):
     executable = h.executable("python")
     pod = h.pod("filesystem-initial", "python")
     container = pod["spec"]["containers"][0]
-    container.update(args=executable + ["-c", PROBE])
+    initial_args = ["-c", PROBE]
+    container.update(args=initial_args)
     container.pop("readinessProbe", None)
     pod["spec"]["restartPolicy"] = "Never"
     h.apply(pod)
     h.wait("initial process proves runtime/app EROFS and writable explicit volume",
            lambda: h.get("pod", "filesystem-initial", h.namespace).get("status", {}).get("phase") == "Succeeded")
-    initial = json.loads(h.kubectl("logs", "-n", h.namespace, "filesystem-initial").stdout)
+    initial = json.loads(initial_output(h, "filesystem-initial", executable + initial_args))
     h.apply(h.pod("filesystem-exec", "python"))
     h.wait("filesystem Exec fixture ready", lambda: h.ready("filesystem-exec"))
     executed = json.loads(h.exec("filesystem-exec", [*executable, "-c", PROBE]).stdout)
@@ -58,15 +72,16 @@ def execute(h):
     temporary["spec"]["volumes"].append({"name": "tmp", "emptyDir": {"sizeLimit": "32Mi"}})
     container = temporary["spec"]["containers"][0]
     container["volumeMounts"].append({"name": "tmp", "mountPath": "/tmp"})
-    container.update(args=executable + ["-c",
+    temporary_args = ["-c",
         "from pathlib import Path; p=Path('/tmp/permitted'); p.write_text('explicit temporary volume'); "
-        "print(p.read_text(), flush=True)"])
+        "print(p.read_text(), flush=True)"]
+    container.update(args=temporary_args)
     container.pop("readinessProbe", None)
     temporary["spec"]["restartPolicy"] = "Never"
     h.apply(temporary)
     h.wait("platform-approved temporary volume is writable", lambda:
            h.get("pod", "filesystem-temp", h.namespace).get("status", {}).get("phase") == "Succeeded")
-    require(h.kubectl("logs", "-n", h.namespace, "filesystem-temp").stdout.strip() ==
+    require(initial_output(h, "filesystem-temp", executable + temporary_args) ==
             "explicit temporary volume", "approved temporary mount did not work")
     delete("filesystem-temp")
     h.record("nonempty platform mount policy permits explicit bounded /tmp storage",

@@ -72,18 +72,23 @@ class ProjectWork(unittest.TestCase):
 class FilesystemShimTests(ProjectWork):
     def filesystem_harness(self):
         instance = self.harness(scenario="accounting", pinned=False, local_language="python")
-        instance.executable = mock.Mock(return_value=["python"])
+        instance.executable = mock.Mock(return_value=["python3"])
         instance.apply = mock.Mock()
         instance.wait = mock.Mock()
         instance.delete = mock.Mock()
         instance.record = mock.Mock()
-        output = json.dumps({"volume": "explicit volume"})
+        output = json.dumps({"uid": 65532, "gid": 65532, "denied": {"/tmp": 30, "/app": 30},
+                             "volume": "explicit volume"})
         instance.exec = mock.Mock(return_value=SimpleNamespace(stdout=output))
 
         def kubectl(*args, **kwargs):
             if args[0] == "logs":
                 text = "explicit temporary volume" if args[-1] == "filesystem-temp" else output
-                return SimpleNamespace(stdout=text)
+                pod = next(call.args[0] for call in instance.apply.call_args_list
+                           if call.args[0]["metadata"]["name"] == args[-1])
+                argv = ["python3", *pod["spec"]["containers"][0]["args"]]
+                return SimpleNamespace(stdout="brewlet-runtime-entrypoint argv=" + json.dumps(argv)
+                                       + "\n" + text + "\n")
             if "-o" in args:
                 return SimpleNamespace(stdout=json.dumps({"spec": {"containers": [
                     {"securityContext": {"readOnlyRootFilesystem": True}}]}}))
@@ -100,6 +105,67 @@ class FilesystemShimTests(ProjectWork):
         instance.restore_admission = mock.Mock()
         instance.no_start = mock.Mock()
         return instance, pin
+
+    def test_initial_and_exec_filesystem_probes_use_correct_argv(self):
+        from filesystem import PROBE, execute
+        instance, _ = self.filesystem_harness()
+        execute(instance)
+        pods = {call.args[0]["metadata"]["name"]: call.args[0]
+                for call in instance.apply.call_args_list}
+        initial = pods["filesystem-initial"]["spec"]["containers"][0]
+        temporary = pods["filesystem-temp"]["spec"]["containers"][0]
+        self.assertEqual(["-c", PROBE], initial["args"])
+        self.assertEqual("-c", temporary["args"][0])
+        self.assertEqual(2, len(temporary["args"]))
+        instance.exec.assert_called_once_with("filesystem-exec", ["python3", "-c", PROBE])
+        evidence = instance.record.call_args_list[0].args[1]
+        self.assertEqual(evidence["initial"], evidence["exec"])
+        self.assertEqual(65532, evidence["initial"]["uid"])
+        self.assertEqual(65532, evidence["initial"]["gid"])
+        self.assertEqual({"/tmp": 30, "/app": 30}, evidence["initial"]["denied"])
+
+    def test_initial_logs_reject_invalid_or_misleading_output(self):
+        from filesystem import PROBE, execute
+        output = json.dumps({"uid": 65532, "gid": 65532, "denied": {"/tmp": 30, "/app": 30},
+                             "volume": "explicit volume"})
+        diagnostic = "brewlet-runtime-entrypoint argv=" + json.dumps(["python3", "-c", PROBE])
+        instance, _ = self.filesystem_harness()
+        kubectl = instance.kubectl.side_effect
+        for log in (output, "brewlet-runtime-entrypoint argv=invalid\n" + output,
+                    "brewlet-runtime-entrypoint argv=[]\n" + output,
+                    diagnostic + "\n" + output + "\nextra"):
+            with self.subTest(log=log):
+                def invalid_logs(*args, **kwargs):
+                    if args[0] == "logs" and args[-1] == "filesystem-initial":
+                        return SimpleNamespace(stdout=log)
+                    return kubectl(*args, **kwargs)
+
+                instance.kubectl.side_effect = invalid_logs
+                with self.assertRaises(RuntimeError):
+                    execute(instance)
+
+    def test_temporary_volume_output_must_match(self):
+        from filesystem import execute
+        instance, _ = self.filesystem_harness()
+        kubectl = instance.kubectl.side_effect
+
+        def incorrect_output(*args, **kwargs):
+            result = kubectl(*args, **kwargs)
+            if args[0] == "logs" and args[-1] == "filesystem-temp":
+                result.stdout = result.stdout.rsplit("\n", 2)[0] + "\nwrong output\n"
+            return result
+
+        instance.kubectl.side_effect = incorrect_output
+        with self.assertRaisesRegex(RuntimeError, "approved temporary mount did not work"):
+            execute(instance)
+
+    def test_initial_and_exec_identity_must_match(self):
+        from filesystem import execute
+        instance, _ = self.filesystem_harness()
+        instance.exec.return_value.stdout = json.dumps(
+            {"uid": 1, "gid": 65532, "denied": {"/tmp": 30, "/app": 30}, "volume": "explicit volume"})
+        with self.assertRaisesRegex(RuntimeError, "initial/Exec filesystem or identity behavior differs"):
+            execute(instance)
 
     def test_bypassed_filesystem_probes_carry_the_current_pin(self):
         from filesystem import execute
