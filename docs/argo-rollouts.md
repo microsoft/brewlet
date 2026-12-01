@@ -187,16 +187,82 @@ their generation, including their replacement and scale-out Pods. Only a new
 ReplicaSet pins the new generation. Rotation does not itself change an Argo
 Rollout.
 
-The workload owner can run the following one-shot script, or arrange for their
-own automation to run it after the RuntimeImage changes. Set `container` to the
-container whose runtime rotated and `runtime_id` to the ID it currently selects
-(`python-candidate` if you promoted the preceding canary). The script patches
-the `runtime-rollout.brewlet.sh/<runtime_id>` trigger, the same annotation the
-Brewlet operator uses for native workloads. Changing it creates a new
-ReplicaSet, which admission pins to the current generation for every container
-that selects that ID. It waits for neither approval
-nor convergence: a failed check exits, so automation must retry after the
-current target is approved and `RotationComplete=True`. It deliberately refuses
+### Git-managed Rollout (recommended)
+
+For an Argo CD-managed Rollout, commit the trigger change in the same GitOps
+workflow as other desired template changes. Use the RuntimeImage UID and
+approved `status.generation` in the trigger; do not use Kubernetes
+`metadata.generation`:
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        runtime-rollout.brewlet.sh/python-stable: >-
+          {"id":"python-stable","inventoryUID":"<RuntimeImage UID>","generation":7}
+```
+
+Changing the trigger creates a new ReplicaSet, whose first Pod is pinned by
+admission to the current approved generation. Wait for approval and
+`RotationComplete=True` before committing this trigger. Argo CD then sees the
+trigger as desired state and self-healing will not undo it.
+
+To roll back through Git with automated sync enabled, revert the workload
+commit, including the trigger value. The restored Pod template must match the
+old ReplicaSet's template for the controller to reuse that ReplicaSet and its
+pin. If the old ReplicaSet was pruned or the trigger is left at its newer
+value, the controller creates a new revision; admission selects the current
+approved generation when admission is `Open`, or requires another retained
+same-controller-UID ReplicaSet with an admission-owned pin for the same runtime
+ID and RuntimeImage UID when admission is `Closed`; the pin must still be
+authorized and unrevoked, or Brewlet denies the new Pod with
+`RuntimeImageClosed`. Git history alone does not preserve the old pin. Argo
+CD's application rollback is unavailable while
+automated sync is enabled; use a Git revert instead.
+
+### Operator-written trigger
+
+For a Rollout not managed by GitOps, the workload owner can run the one-shot
+script below, or arrange for automation to run it after the RuntimeImage
+changes. Do not use this live-patch workflow for an Argo CD-managed Rollout
+unless Argo CD is explicitly configured to preserve the trigger.
+
+If an operator-written trigger must coexist with Argo CD, configure
+`spec.ignoreDifferences` for the specific trigger annotation and enable the
+`RespectIgnoreDifferences=true` sync option ([Argo CD documentation](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/#respect-ignore-differences-configs)).
+This makes the live trigger intentionally differ from Git. A Git revert will
+not necessarily restore that ignored field, so the rollback procedure must also
+explicitly restore or remove the trigger; otherwise the newer template can
+remain and produce a new ReplicaSet. For example, the following fragment
+ignores one runtime's trigger on the `api` Rollout; escape the `/` in the
+annotation key as `~1` in its JSON pointer:
+
+```yaml
+ignoreDifferences:
+  - group: argoproj.io
+    kind: Rollout
+    name: api
+    namespace: apps
+    jsonPointers:
+      - /spec/template/metadata/annotations/runtime-rollout.brewlet.sh~1python-stable
+syncPolicy:
+  syncOptions:
+    - RespectIgnoreDifferences=true
+```
+
+Use this only when intentionally choosing the live-trigger workflow. For an
+Argo CD-managed Deployment, StatefulSet, or DaemonSet using Git-managed
+triggers, leave `brewlet.sh/restart-on-rotation` unset so the Brewlet operator
+does not independently patch that same trigger.
+
+For a non-GitOps Rollout, set `container` to the container whose runtime
+rotated and `runtime_id` to the ID it selects (`python-candidate` if you
+promoted the preceding canary). The script patches the
+`runtime-rollout.brewlet.sh/<runtime_id>` trigger, the same annotation the
+Brewlet operator uses for native workloads. It waits for neither approval nor
+convergence: a failed check exits, so automation must retry after the current
+target is approved and `RotationComplete=True`. It deliberately refuses
 excluded nodes, a Rollout that is not healthy, and an incompatible or newer
 existing trigger.
 
@@ -282,12 +348,20 @@ RuntimeImage's `status.history` and is not revoked. If it was revoked or
 pruned, Brewlet denies the rollback Pods and lists the ReplicaSet in
 `status.unavailableRollbackTargets`; roll forward instead.
 
+The old ReplicaSet must also still exist. Keep it within the controller's
+`spec.revisionHistoryLimit`; Git history alone does not retain its runtime pin.
+If the ReplicaSet is pruned or deleted and reverting the workload manifest
+creates a new revision, admission selects the currently approved generation
+rather than the old pin, subject to the normal admission rules. For example,
+closed admission denies the new revision if the controller no longer has a
+retained qualifying pin. A history limit does not prevent manual deletion.
+
 For automated use, serialize source changes and re-read the current RuntimeImage
 for each attempt; the RuntimeImage read and Rollout patch are not one atomic
 transaction. The resource-version precondition prevents overwriting a
-concurrent Rollout edit; on conflict, re-read and re-evaluate. Arrange for
-GitOps to preserve the trigger on sync, or commit the change through the
-workload's GitOps workflow instead of patching live.
+concurrent Rollout edit; on conflict, re-read and re-evaluate. This script
+patches the live object; for a Git-managed Rollout, update and revert the
+trigger through Git instead.
 
 Argo's `rollouts restart` is different: it recreates Pods without following
 the normal canary or blue-green steps and does not create a new

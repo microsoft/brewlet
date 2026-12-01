@@ -943,16 +943,29 @@ owner acknowledges the new epoch.
 For the admission flowchart and sequence diagram, see [Appendix A: Admission
 and execution diagrams](#appendix-a-admission-and-execution-diagrams).
 
-**Rollbacks.** Rolling back reuses the target revision's pin, so a rollback to
-a revision pinned to an older generation starts that older generation. Because
-referenced generations cannot be revoked, history keeps every referenced
-generation, and a referenced `RuntimeImage` cannot be deleted, such a rollback
-succeeds. A node that lacks the generation installs it on demand. If the
-generation is nevertheless unusable (revoked, pruned from history, or from an
-old epoch, for example after admission was bypassed), new Pods of the revision
-are denied; running Pods are untouched. The operator
-lists retained ReplicaSets, ControllerRevisions, and Jobs and reports such
-revisions in `status.unavailableRollbackTargets` (at most 256 entries, with
+**Rollbacks.** Rolling back to a retained target revision reuses its pin, so
+its Pods start that revision's generation. Referenced generations cannot be
+revoked, history keeps every referenced generation, and a referenced
+`RuntimeImage` cannot be deleted. A node that lacks the generation installs it
+on demand, subject to normal installation and workload availability conditions.
+
+Git history alone does not retain a revision or its pin. A Git revert restores
+the previous generation only if the controller reuses the retained pinned
+revision. Configure a revision history limit that covers the rollback window;
+the controller prunes older revisions when that limit is exceeded, and manual
+deletion can remove revisions sooner. If the old revision is gone and the
+revert creates a new revision, admission selects the current approved
+generation when admission is `Open`. When admission is `Closed`, the new
+revision is allowed only if another retained revision has a valid pin for the
+same runtime ID and inventory epoch, and its owner binding matches the same
+controller UID; otherwise Pod admission fails with `RuntimeImageClosed`. Git
+history cannot restore the old pin.
+
+If a retained revision's generation is nevertheless unusable (revoked,
+pruned from history, or from an old epoch, for example after admission was
+bypassed), new Pods of the revision are denied; running Pods are untouched.
+The operator lists retained ReplicaSets, ControllerRevisions, and Jobs and
+reports such revisions in `status.unavailableRollbackTargets` (at most 256 entries, with
 the controller workload and reason `RuntimeImageRevoked`,
 `RuntimeGenerationUnavailable`, or `RuntimeImageEpochMismatch`). When more
 targets exist, `status.unavailableRollbackTargetsTruncated` is true and
@@ -1005,10 +1018,29 @@ have the workload owner drain/replace the pod using the controller's normal
 availability and storage constraints. A reported rollout timeout is not a
 completed runtime restart.
 
+**GitOps.** For GitOps-managed workloads, the pod-template
+`runtime-rollout.brewlet.sh/<id>` trigger SHOULD be changed in the declarative
+source and committed, rather than patched only in the live object. This lets
+reconciliation preserve the intended rollout and makes a Git revert restore
+the trigger value (or its absence) from the target revision. The reverted
+template must match a retained pinned revision to reuse its generation; if it
+does not, the new revision follows the rules above. If an operator instead
+changes the trigger out of band and configures GitOps to preserve it, rollback
+must explicitly restore or remove that trigger too; a Git revert alone does
+not reset ignored live state.
+For a Deployment, StatefulSet, or DaemonSet whose rollout template is
+Git-managed, the workload MUST NOT opt in to Brewlet's automatic rotation
+restart; otherwise both the GitOps workflow and the operator can write the
+template trigger.
+
+The trigger is distinct from the admission-owned generation pin, which is
+recorded on retained workload revisions when applicable and on admitted Brewlet
+Pods. Users MUST NOT provide generation pins; admission discards them on Pod
+creation.
+
 **Out of scope.** Bare pods, Jobs, and CronJobs are not restarted (their next
 pod uses the current generation). Other workload controllers can watch the
-`RotationComplete` condition themselves. GitOps tools SHOULD ignore
-`runtime-generation.brewlet.sh/<id>` on pod templates to avoid reporting drift.
+`RotationComplete` condition themselves.
 
 ## 8. Workload contract
 
