@@ -308,6 +308,7 @@ class Harness:
         self.runtime_images = {}
         self.runtime_paths = {}
         self.initial = {}
+        self.retired_languages = set()
         self.helpers = []
         self.command_index = 0
         self.phase = "initialization"
@@ -1719,6 +1720,33 @@ class Harness:
         for language in self.languages:
             self.wait("eager ready before pin injection " + language,
                       lambda language=language: self.advertised(IDS[language], "ready"))
+
+        pin_key = "runtime-generation.brewlet.sh/" + IDS["python"]
+        response = self.kubectl(
+            "delete", "--raw", f"/apis/{API}/runtimeimages/{IDS['python']}", "-f", "-",
+            input=json.dumps({"apiVersion": "v1", "kind": "DeleteOptions", "dryRun": ["All"]}),
+            check=False)
+        require(response.returncode != 0 and "RuntimeImageReferenced" in response.stderr,
+                "API server did not refuse RuntimeImage deletion while workloads pin its generation")
+        self.record("real API server refuses RuntimeImage deletion while workloads pin generations",
+                    {"runtimeImage": IDS["python"], "deletionDenied": True}, ["INV-05"])
+
+        for pod in self.get("pods", namespace=self.namespace)["items"]:
+            if pin_key in pod.get("metadata", {}).get("annotations", {}):
+                require_owned(pod, self.run_id)
+                self.delete("pod", pod["metadata"]["name"], self.namespace)
+
+        def python_pins_remain():
+            for kind in ("pods", "replicasets", "controllerrevisions", "jobs"):
+                objects = self.get(kind, namespace=self.namespace)["items"]
+                if any(pin_key in obj.get("metadata", {}).get("annotations", {}) for obj in objects):
+                    return True
+            return False
+
+        self.wait("Python workload pins drain before runtime deletion",
+                  lambda: not python_pins_remain())
+        self.retired_languages.add("python")
+
         self.install_interceptor()
         key = "brewlet.sh/runtime." + IDS["python"]
         self.configure_interceptor([key], True)
@@ -1755,6 +1783,8 @@ class Harness:
         require(self.node_snapshot()["metadata"]["labels"].get(key) == "ready",
                 "provider-pinned label was not retained")
         for language in self.languages:
+            if language in self.retired_languages:
+                continue
             self.assert_report(self.http(language + "-old"), language, arguments=[], cwd="/app")
             require(self.lease(self.get("pod", language + "-old", self.namespace))
                     == self.initial[language]["lease"], "fencing disrupted a running lease")
@@ -1792,7 +1822,9 @@ class Harness:
         require(self.node_snapshot()["metadata"]["labels"].get("brewlet.sh/owner-uid")
                 == self.owned[("nodeprofile", "", self.profile)],
                 "active task cleanup released the profile's claim")
-        for language in self.languages:
+        active_languages = [language for language in self.languages
+                            if language not in self.retired_languages]
+        for language in active_languages:
             self.node_exec("test", "-d", f"{STORE}/{IDS[language]}/"
                            f"{self.initial[language]['metadata']['inventoryUID']}/"
                            f"{self.initial[language]['metadata']['generation']}/rootfs")

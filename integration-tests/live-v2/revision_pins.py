@@ -195,6 +195,10 @@ def rotate_and_rollback(h, state, target_metadata):
     h.wait("revision pin workload Pods are removed", lambda:
            not any(pod.get("metadata", {}).get("labels", {}).get(APP) == state["name"]
                    for pod in h.get("pods", namespace=h.namespace)["items"]))
+    pin_key = PIN_PREFIX + state["runtimeID"]
+    h.wait("revision pin workload ReplicaSets are removed", lambda:
+           not any(pin_key in obj.get("metadata", {}).get("annotations", {})
+                   for obj in h.get("replicasets", namespace=h.namespace)["items"]))
     h.record("revision pin survives rotation, replacement, forward rollout and Deployment undo",
              {"deploymentUID": state["deploymentUID"],
               "generation1ReplicaSetUID": state["oldReplicaSetUID"],

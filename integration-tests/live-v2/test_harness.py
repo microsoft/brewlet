@@ -1173,8 +1173,14 @@ class CallbackOrderTests(ProjectWork):
                     shutil.rmtree(self.work)
                 instance = self.harness(scenario="pr", **kwargs)
                 key = "brewlet.sh/runtime." + h.IDS["python"]
+                pin_key = "runtime-generation.brewlet.sh/" + h.IDS["python"]
                 ri = {"metadata": {"deletionTimestamp": "now", "finalizers": ["x"]},
                       "status": {"conditions": [], "reason": "blocked"}}
+                pinned_pod = {"metadata": {"name": "python-old", "namespace": instance.namespace,
+                                           "uid": "pod-uid",
+                                           "labels": {h.OWNER: instance.run_id},
+                                           "annotations": {pin_key: "generation-1"}}}
+                python_pod_exists = [True]
                 snapshots = iter([{"metadata": {"labels": {key: "ready"}}, "spec": {}}])
                 fenced = {"metadata": {"labels": {key: "ready"}},
                           "spec": {"taints": [{"key": h.FENCE, "value": "provisioning",
@@ -1185,21 +1191,40 @@ class CallbackOrderTests(ProjectWork):
                         return {"spec": {"runtimeImages": [{"id": h.IDS["python"], "install": "OnDemand"}]},
                                 "metadata": {"generation": 1},
                                 "status": {"provisioningGeneration": 1}}
-                    return ri if kind == "runtimeimage" else {"spec": {}}
+                    if kind == "runtimeimage":
+                        return ri
+                    if kind == "pods":
+                        return {"items": [pinned_pod] if python_pod_exists[0] else []}
+                    if kind in ("replicasets", "controllerrevisions", "jobs"):
+                        return {"items": []}
+                    return {"spec": {}}
                 instance.get = get
                 instance.wait = lambda _label, check, timeout=None: h.require(check(), _label)
                 instance.initial = {language: {"lease": "lease"} for language in instance.languages}
                 instance.lease = lambda _pod: "lease"
-                instance.kubectl = lambda *_args: mock.Mock(
-                    stdout="provider-pinned label refusal provider startup-taint write refusal")
+                def kubectl(*args, **_kwargs):
+                    if args[0] == "delete":
+                        return mock.Mock(returncode=1, stderr="RuntimeImageReferenced")
+                    return mock.Mock(
+                        returncode=0, stdout="provider-pinned label refusal "
+                        "provider startup-taint write refusal")
+                instance.kubectl = mock.Mock(side_effect=kubectl)
                 for name in ("replace_inventory_spec", "install_interceptor", "configure_interceptor",
-                             "delete", "assert_report", "http", "bypass_admission", "restore_admission",
+                             "assert_report", "http", "bypass_admission", "restore_admission",
                              "apply", "no_start", "advertised"):
                     setattr(instance, name, mock.Mock(return_value=True))
+                def delete(kind, *_args, **_kwargs):
+                    if kind == "pod":
+                        python_pod_exists[0] = False
+                instance.delete = mock.Mock(side_effect=delete)
                 instance.pod = mock.Mock(side_effect=lambda name, language, **_: (name, language))
                 instance.record = mock.Mock()
                 with mock.patch.object(h.time, "sleep"):
                     instance.pinned_revocation()
+                self.assertEqual([call.args[0] for call in instance.delete.call_args_list],
+                                 ["pod", "runtimeimage"])
+                dry_run = instance.kubectl.call_args_list[0]
+                self.assertEqual(json.loads(dry_run.kwargs["input"])["dryRun"], ["All"])
                 pods = [call.args for call in instance.pod.call_args_list]
                 names = [call.args[0] for call in instance.record.call_args_list]
                 if pending:
@@ -1208,7 +1233,10 @@ class CallbackOrderTests(ProjectWork):
                                   "bound revoked start fails", names)
                 else:
                     self.assertNotIn("nodewide-fence-pending", [pod[0] for pod in pods])
-                    self.assertFalse(any("node-wide" in name for name in names))
+                    self.assertIn("real API server refuses RuntimeImage deletion while workloads pin generations",
+                                  names)
+                    self.assertIn("real pinned-label fallback retains old leases and bound revoked start fails",
+                                  names)
                     self.assertTrue(any(gap.startswith("INV-05 node-wide fallback fence")
                                         for gap in instance.result["gaps"]))
 

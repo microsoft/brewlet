@@ -611,11 +611,13 @@ The default run fails on any missing protocol, reason, transition or evidence:
   claim-release update; synthetic Node API tests are not replacement-host proof.
 * A real TLS Kubernetes admission interceptor refuses node label
   removal/value-change. Entries are first switched to Eager, since OnDemand
-  pins are unsupported. Refusing both withdrawal and taint changes must leave
-  inventory deletion blocked and explicitly diagnosed. Permitting only the
-  taint must result in a read-back-confirmed node-wide fence with the pinned
-  label retained. Other IDs cannot newly schedule; existing tasks and leases
-  survive; a bound, admission-bypassing revoked start must fail closed.
+  pins are unsupported. The API server must first reject RuntimeImage deletion
+  while workload revisions or Pods still pin its generation. After the Python
+  pin-owning workloads drain, refusing both node-label withdrawal and taint
+  changes must leave deletion blocked and explicitly diagnosed. Permitting only
+  the taint must result in a read-back-confirmed node-wide fence with the pinned
+  label retained. Other IDs cannot newly schedule; any still-running workloads
+  and leases survive; a bound, admission-bypassing revoked start must fail closed.
 * Production profile deletion must retain roots, finalizers and the UID claim
   while actual workloads are active. Only after owned pods drain may root,
   finalizer and claim cleanup complete. No fake receipt, forced finalizer
