@@ -45,6 +45,10 @@ spec:
                       type: string
                       pattern: '^[^@]+@sha256:[0-9a-f]{64}$'
                 description: {type: string}
+                admission:
+                  type: string
+                  default: Open
+                  enum: [Open, Closed]
                 approvalRevision:
                   type: integer
                   format: int64

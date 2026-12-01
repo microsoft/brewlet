@@ -26,7 +26,7 @@ func setup(t *testing.T) (*PodMutator, *corev1.Pod) {
 	_ = batchv1.AddToScheme(s)
 	digest := "sha256:" + strings.Repeat("a", 64)
 	source := "registry.example.com/runtime@" + digest
-	r := &api.RuntimeImage{ObjectMeta: metav1.ObjectMeta{Name: "python-3.12", UID: "inventory", Generation: 1}, Spec: api.RuntimeImageSpec{Source: api.Source{Image: source}, User: api.User{UID: 1000, GID: 2000}}, Status: api.RuntimeImageStatus{Generation: 7, Digest: digest, SourceImage: source, History: []api.GenerationRecord{{Generation: 7, Digest: digest, SourceImage: source}}, Conditions: []metav1.Condition{{Type: "Approved", Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
+	r := &api.RuntimeImage{ObjectMeta: metav1.ObjectMeta{Name: "python-3.12", UID: "inventory", Generation: 1}, Spec: api.RuntimeImageSpec{Source: api.Source{Image: source}, User: api.User{UID: 1000, GID: 2000}}, Status: api.RuntimeImageStatus{Generation: 7, Digest: digest, SourceImage: source, ApprovedUser: &api.User{UID: 1000, GID: 2000}, ApprovedCompatibility: &api.Compatibility{}, History: []api.GenerationRecord{{Generation: 7, Digest: digest, SourceImage: source}}, Conditions: []metav1.Condition{{Type: "Approved", Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
 	p := &api.NodeProfile{ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "profile"}, Spec: api.NodeProfileSpec{NodePool: api.NodePool{Names: []string{"web"}, Key: "agentpool"}, RuntimeImages: []api.RuntimeEntry{{ID: r.Name, Install: "OnDemand"}}}}
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(r, p).Build()
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
@@ -78,7 +78,7 @@ func TestMixedPodSelectsIndependentRuntimesAndPreservesOCIContainers(t *testing.
 	java := &api.RuntimeImage{
 		ObjectMeta: metav1.ObjectMeta{Name: "java-25", UID: "java-inventory", Generation: 1},
 		Spec:       api.RuntimeImageSpec{Source: api.Source{Image: source}, User: api.User{UID: 3000, GID: 4000}},
-		Status: api.RuntimeImageStatus{Generation: 2, Digest: "sha256:" + strings.Repeat("b", 64), SourceImage: source,
+		Status: api.RuntimeImageStatus{Generation: 2, Digest: "sha256:" + strings.Repeat("b", 64), SourceImage: source, ApprovedUser: &api.User{UID: 3000, GID: 4000}, ApprovedCompatibility: &api.Compatibility{},
 			Conditions: []metav1.Condition{{Type: "Approved", Status: metav1.ConditionTrue, ObservedGeneration: 1}}},
 	}
 	if err := c.Create(ctx, java); err != nil {
@@ -150,7 +150,7 @@ func TestMixedPodRejectsDisjointRuntimeProfiles(t *testing.T) {
 	source := "registry.example.com/java@sha256:" + strings.Repeat("b", 64)
 	java := &api.RuntimeImage{ObjectMeta: metav1.ObjectMeta{Name: "java-25", UID: "java-inventory", Generation: 1},
 		Spec: api.RuntimeImageSpec{Source: api.Source{Image: source}, User: api.User{UID: 3000, GID: 4000}},
-		Status: api.RuntimeImageStatus{Generation: 2, Digest: "sha256:" + strings.Repeat("b", 64), SourceImage: source,
+		Status: api.RuntimeImageStatus{Generation: 2, Digest: "sha256:" + strings.Repeat("b", 64), SourceImage: source, ApprovedUser: &api.User{UID: 3000, GID: 4000}, ApprovedCompatibility: &api.Compatibility{},
 			Conditions: []metav1.Condition{{Type: "Approved", Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
 	if err := m.Reader.(client.Client).Create(context.Background(), java); err != nil {
 		t.Fatal(err)

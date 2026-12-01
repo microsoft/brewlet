@@ -161,6 +161,7 @@ func (a Authorization) validGenerations() bool {
 type Pin struct {
 	ID           string `json:"id"`
 	InventoryUID string `json:"inventoryUID"`
+	OwnerUID     string `json:"ownerUID,omitempty"`
 	Generation   int64  `json:"generation"`
 	Digest       string `json:"digest"`
 }

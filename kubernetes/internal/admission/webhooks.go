@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	api "github.com/microsoft/brewlet/kubernetes/api/v1alpha1"
 	"github.com/microsoft/brewlet/kubernetes/pins"
 	"github.com/microsoft/brewlet/kubernetes/policy"
+	"github.com/microsoft/brewlet/pkg/workload"
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -55,6 +57,37 @@ func (h *PodHandler) Handle(ctx context.Context, req webhook.Request) webhook.Re
 	}
 	resp := webhook.PatchResponseFromRaw(req.Object.Raw, data)
 	return resp.WithWarnings(warnings...)
+}
+
+// DeploymentPinHandler drops runtime generation pins from Deployments.
+// `kubectl rollout undo` copies the target ReplicaSet's annotations onto the
+// Deployment; the ReplicaSet keeps its own pin, so the copy is discarded rather
+// than letting the immutable-pin policy reject the rollback (§7.3).
+type DeploymentPinHandler struct{}
+
+func (DeploymentPinHandler) Handle(_ context.Context, req webhook.Request) webhook.Response {
+	obj := map[string]any{}
+	if err := json.Unmarshal(req.Object.Raw, &obj); err != nil {
+		return webhook.Errored(http.StatusBadRequest, err)
+	}
+	meta, _ := obj["metadata"].(map[string]any)
+	annotations, _ := meta["annotations"].(map[string]any)
+	removed := 0
+	for k := range annotations {
+		if strings.HasPrefix(k, workload.RuntimeGenerationPrefix) {
+			delete(annotations, k)
+			removed++
+		}
+	}
+	if removed == 0 {
+		return webhook.Allowed("no runtime generation pins")
+	}
+	data, err := json.Marshal(obj)
+	if err != nil {
+		return webhook.Errored(http.StatusInternalServerError, err)
+	}
+	return webhook.PatchResponseFromRaw(req.Object.Raw, data).WithWarnings(
+		"runtime-generation.brewlet.sh/ annotations were removed from the Deployment; pins live on its ReplicaSets")
 }
 
 type InventoryHandler struct {

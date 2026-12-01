@@ -75,6 +75,7 @@ application inputs to patch.
 | `ReadOnlyRootRequired` | A writable container root was requested or reached the shim. |
 | `RuntimeMountNotAllowed` | Mount/device destination is unapproved, aliases runtime paths or overlaps another workload mount. |
 | `InvalidRuntimeMountPolicy` | Invalid platform data/configuration mount declarations. |
+| `RuntimeImageClosed` | The runtime is closed to new workloads; use an already-pinned workload revision or ask the platform team to reopen it. |
 | `RuntimeImageRevoked`, `RuntimeImageAuthorizationExpired` | New-start authority unavailable, or the pinned generation was revoked. |
 | `RuntimeImageEpochMismatch`, `RuntimeImageUpdating`, `InvalidRuntimeGeneration` | Stale/invalid identity or generation pin. |
 | `RuntimeGenerationUnavailable`, `RuntimeGenerationPinMissing` | The pinned generation is no longer retained or authorized, or a selected runtime has no admission pin. |

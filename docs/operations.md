@@ -80,7 +80,9 @@ ControllerRevision or Job) to one runtime generation when its first Pod is
 created. Scale-out, replacement and rollback Pods of that revision reuse the
 pin, so a rotation never mixes generations inside one revision. `kubectl
 rollout undo` returns to the previous revision's generation, which nodes
-reinstall on demand if needed. `status.history` retains the latest 32
+reinstall on demand if needed. kubectl copies the restored ReplicaSet's pin
+annotation onto the Deployment; Brewlet admission removes it from the
+Deployment and prints a warning, while the ReplicaSet keeps its pin. `status.history` retains the latest 32
 generations plus every older generation referenced by a retained workload
 revision. Older unreferenced entries may be pruned and can no longer be started.
 `status.unavailableRollbackTargets` lists up to 256 unavailable revisions. If
@@ -119,6 +121,40 @@ pin is revoked, pruned or from an old epoch. Because referenced generations
 cannot be revoked or pruned and a referenced `RuntimeImage` cannot be deleted,
 this list normally stays empty; entries indicate that admission was bypassed.
 Rolling back to one of them is denied; roll forward instead.
+
+To stop unrelated workloads from selecting a runtime while keeping it usable by
+workloads that already have a retained pin, close admission:
+
+```sh
+kubectl patch runtimeimage java-21 --type merge \
+  -p '{"spec":{"admission":"Closed"}}'
+kubectl get runtimeimage java-21 -o jsonpath='{.spec.admission}{"\n"}'
+```
+
+Admission still allows Pods of revisions that already carry a valid pin.
+ReplicaSets owned by any controller (including Deployments and Argo Rollouts),
+StatefulSets and DaemonSets may create a new revision on the closed runtime
+only when a retained revision of that same controller UID has a pin for the
+same runtime ID and inventory epoch. New workloads, standalone Pods, new Jobs,
+and recreated controllers are denied with `RuntimeImageClosed`. Pins created
+before owner UIDs were recorded cannot be reused while closed; reopen admission
+before restarting or rolling those workloads so their pins can be rebound to
+the current owner. If all retained revisions carrying a valid pin are
+deleted, the workload is treated as new. Reopen admission with:
+
+```sh
+kubectl patch runtimeimage java-21 --type merge \
+  -p '{"spec":{"admission":"Open"}}'
+```
+
+Closing admission is reversible and does not change node labels, installed
+generations or running workloads. It is not a hard freeze for workloads already
+using the runtime; they can continue to roll out revisions under the same
+controller identity. If a retained pin refers to a revoked or unavailable
+generation while admission is closed, reopen admission to allow a new revision
+to pin the approved target generation. To retire a runtime, move those
+workloads to another runtime, remove the old revisions, then remove the runtime
+from profiles and delete its `RuntimeImage`.
 
 Deleting a `RuntimeImage` (directly or with `brewlet k8s runtime remove`) is
 likewise refused while any revision or Pod pins one of its generations, even

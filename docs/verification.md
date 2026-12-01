@@ -54,10 +54,12 @@ runtime to be installed and validated. `RuntimeImageInstallFailed` means the
 installation failed. Neither lets workload code run before the runtime is
 published.
 
-`RuntimeImageRevoked`, `RuntimeImageAuthorizationExpired`,
+`RuntimeImageClosed`, `RuntimeImageRevoked`, `RuntimeImageAuthorizationExpired`,
 `RuntimeImageEpochMismatch` and `RuntimeImageUpdating` are deliberate
-fail-closed checks. Restore valid approval or provisioning, or let the workload
-owner perform a normal rollout. Do not bypass the check.
+fail-closed checks. For `RuntimeImageClosed`, use an already-pinned workload
+revision or ask the platform team to reopen the runtime. For the others, restore
+valid approval or provisioning, or let the workload owner perform a normal
+rollout. Do not bypass the check.
 
 `RuntimePATHRequired` means a relative executable was requested and the runtime
 has no approved PATH. Use the runtime's absolute executable path in the

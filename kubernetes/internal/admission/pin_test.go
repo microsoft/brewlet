@@ -11,6 +11,7 @@ import (
 	"github.com/microsoft/brewlet/pkg/node"
 	admissionv1 "k8s.io/api/admission/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,9 +34,23 @@ func replicaSet(t *testing.T, c client.Client, name string, annotations map[stri
 	return rs
 }
 
+func deployment(t *testing.T, c client.Client, name string) *appsv1.Deployment {
+	t.Helper()
+	obj := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", UID: k8stypes.UID("uid-" + name)}}
+	if err := c.Create(context.Background(), obj); err != nil {
+		t.Fatal(err)
+	}
+	return obj
+}
+
 func ownedBy(p *corev1.Pod, kind, apiVersion string, obj client.Object) {
 	p.Namespace = "default"
 	p.OwnerReferences = []metav1.OwnerReference{{APIVersion: apiVersion, Kind: kind, Name: obj.GetName(), UID: obj.GetUID(), Controller: ptr(true)}}
+}
+
+func revisionOwnedBy(obj client.Object, kind, apiVersion string, owner client.Object) {
+	obj.SetNamespace("default")
+	obj.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: apiVersion, Kind: kind, Name: owner.GetName(), UID: owner.GetUID(), Controller: ptr(true)}})
 }
 
 func podPinOf(t *testing.T, p *corev1.Pod) node.Pin {
@@ -45,6 +60,13 @@ func podPinOf(t *testing.T, p *corev1.Pod) node.Pin {
 		t.Fatal(err)
 	}
 	return pin
+}
+
+func pinWithOwner(t *testing.T, p *corev1.Pod, ownerUID string) string {
+	t.Helper()
+	pin := podPinOf(t, p)
+	pin.OwnerUID = ownerUID
+	return encodePin(pin)
 }
 
 // addGeneration approves a newer generation of python-3.12.
@@ -72,6 +94,24 @@ func addGeneration(t *testing.T, c client.Client, g int64) {
 	}
 }
 
+func closeRuntime(t *testing.T, c client.Client) {
+	t.Helper()
+	r := new(api.RuntimeImage)
+	if err := c.Get(context.Background(), client.ObjectKey{Name: "python-3.12"}, r); err != nil {
+		t.Fatal(err)
+	}
+	r.Spec.Admission = api.RuntimeAdmissionClosed
+	r.Generation++
+	for i := range r.Status.Conditions {
+		if r.Status.Conditions[i].Type == "Approved" {
+			r.Status.Conditions[i].ObservedGeneration = r.Generation
+		}
+	}
+	if err := c.Update(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRevisionPinIsPersistedAndReusedAcrossNewerGenerations(t *testing.T) {
 	m, p := setup(t)
 	ctx := context.Background()
@@ -88,6 +128,9 @@ func TestRevisionPinIsPersistedAndReusedAcrossNewerGenerations(t *testing.T) {
 	_ = c.Get(ctx, client.ObjectKeyFromObject(rs), rs)
 	if rs.Annotations[pinKey] != p.Annotations[pinKey] {
 		t.Fatal("revision pin was not persisted")
+	}
+	if got := podPinOf(t, p).OwnerUID; got != string(rs.UID) {
+		t.Fatalf("revision pin owner UID = %q, want %q", got, rs.UID)
 	}
 
 	addGeneration(t, c, 8)
@@ -117,6 +160,229 @@ func TestRevokedCurrentTargetDoesNotFallBackToOlderGeneration(t *testing.T) {
 	}
 	if err := m.Pin(context.Background(), p, "default", false); err == nil || !strings.HasPrefix(err.Error(), "RuntimeImageRevoked:") {
 		t.Fatalf("new Pod admission fell back from revoked target to an older generation: %v", err)
+	}
+}
+
+func TestClosedRuntimeDeniesNewWorkloads(t *testing.T) {
+	for _, scenario := range []string{"standalone", "job", "deployment"} {
+		t.Run(scenario, func(t *testing.T) {
+			m, p := setup(t)
+			c := m.Reader.(client.Client)
+			closeRuntime(t, c)
+			delete(p.Annotations, pinKey)
+			switch scenario {
+			case "job":
+				job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "default", UID: "job-uid"}}
+				if err := c.Create(context.Background(), job); err != nil {
+					t.Fatal(err)
+				}
+				ownedBy(p, "Job", "batch/v1", job)
+			case "deployment":
+				owner := deployment(t, c, "web")
+				rs := replicaSet(t, c, "web-new", nil)
+				revisionOwnedBy(rs, "Deployment", "apps/v1", owner)
+				ownedBy(p, "ReplicaSet", "apps/v1", rs)
+			}
+			if err := m.Pin(context.Background(), p, "default", false); err == nil || !strings.HasPrefix(err.Error(), "RuntimeImageClosed:") {
+				t.Fatalf("closed runtime admitted a new %s: %v", scenario, err)
+			}
+		})
+	}
+}
+
+func TestClosedRuntimeAllowsExistingRevisionAndSameWorkloadRollout(t *testing.T) {
+	t.Run("existing revision", func(t *testing.T) {
+		m, p := setup(t)
+		c := m.Reader.(client.Client)
+		closeRuntime(t, c)
+		rs := replicaSet(t, c, "web-existing", map[string]string{pinKey: pinWithOwner(t, p, "uid-web-existing")})
+		ownedBy(p, "ReplicaSet", "apps/v1", rs)
+		if err := m.Pin(context.Background(), p, "default", false); err != nil || podPinOf(t, p).Generation != 7 {
+			t.Fatalf("existing revision pin did not remain usable: %v", err)
+		}
+	})
+
+	for _, scenario := range []string{"deployment", "rollout", "statefulset"} {
+		t.Run(scenario+" retained pin", func(t *testing.T) {
+			m, p := setup(t)
+			c := m.Reader.(client.Client)
+			closeRuntime(t, c)
+			var owner client.Object
+			var current client.Object
+			var previous client.Object
+			switch scenario {
+			case "deployment", "rollout":
+				dep := deployment(t, c, "web")
+				owner = dep
+				current = &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "web-new", UID: "rs-new"}}
+				previous = &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "web-old", UID: "rs-old", Annotations: map[string]string{pinKey: pinWithOwner(t, p, string(owner.GetUID()))}}}
+				kind, apiVersion := "Deployment", "apps/v1"
+				if scenario == "rollout" {
+					kind, apiVersion = "Rollout", "argoproj.io/v1alpha1"
+				}
+				revisionOwnedBy(current, kind, apiVersion, owner)
+				revisionOwnedBy(previous, kind, apiVersion, owner)
+			case "statefulset":
+				ss := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "statefulset-uid"}}
+				if err := c.Create(context.Background(), ss); err != nil {
+					t.Fatal(err)
+				}
+				owner = ss
+				current = &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: "web-new", UID: "rev-new"}}
+				previous = &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: "web-old", UID: "rev-old", Annotations: map[string]string{pinKey: pinWithOwner(t, p, string(owner.GetUID()))}}}
+				revisionOwnedBy(current, "StatefulSet", "apps/v1", owner)
+				revisionOwnedBy(previous, "StatefulSet", "apps/v1", owner)
+				if err := c.Create(context.Background(), current); err != nil {
+					t.Fatal(err)
+				}
+				if err := c.Create(context.Background(), previous); err != nil {
+					t.Fatal(err)
+				}
+				p.Labels = map[string]string{appsv1.ControllerRevisionHashLabelKey: "web-new"}
+			}
+			if scenario == "deployment" || scenario == "rollout" {
+				if err := c.Create(context.Background(), current); err != nil {
+					t.Fatal(err)
+				}
+				if err := c.Create(context.Background(), previous); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch scenario {
+			case "deployment", "rollout":
+				ownedBy(p, "ReplicaSet", "apps/v1", current)
+			case "statefulset":
+				ownedBy(p, "StatefulSet", "apps/v1", owner)
+			}
+			if err := m.Pin(context.Background(), p, "default", false); err != nil || podPinOf(t, p).Generation != 7 {
+				t.Fatalf("new revision of an existing workload could not pin the closed runtime: %v", err)
+			}
+		})
+	}
+}
+
+func TestClosedRuntimeRequiresSameWorkloadAndInventoryEpoch(t *testing.T) {
+	for _, scenario := range []string{"different workload", "different inventory epoch"} {
+		t.Run(scenario, func(t *testing.T) {
+			m, p := setup(t)
+			c := m.Reader.(client.Client)
+			closeRuntime(t, c)
+			owner := deployment(t, c, "web")
+			priorOwner := client.Object(owner)
+			previousPin := p.Annotations[pinKey]
+			if scenario == "different workload" {
+				priorOwner = deployment(t, c, "other")
+			}
+			previousPin = pinWithOwner(t, p, string(priorOwner.GetUID()))
+			if scenario == "different inventory epoch" {
+				previousPin = strings.Replace(previousPin, `"inventory"`, `"other-epoch"`, 1)
+			}
+			current := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "web-new", UID: "rs-new"}}
+			previous := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "web-old", UID: "rs-old", Annotations: map[string]string{pinKey: previousPin}}}
+			revisionOwnedBy(current, "Deployment", "apps/v1", owner)
+			revisionOwnedBy(previous, "Deployment", "apps/v1", priorOwner)
+			if err := c.Create(context.Background(), current); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Create(context.Background(), previous); err != nil {
+				t.Fatal(err)
+			}
+			delete(p.Annotations, pinKey)
+			ownedBy(p, "ReplicaSet", "apps/v1", current)
+			if err := m.Pin(context.Background(), p, "default", false); err == nil || !strings.HasPrefix(err.Error(), "RuntimeImageClosed:") {
+				t.Fatalf("unrelated or foreign-epoch revision authorized a new pin: %v", err)
+			}
+		})
+	}
+}
+
+func TestClosedRuntimeRejectsReplicaSetAdoptedByDifferentController(t *testing.T) {
+	m, p := setup(t)
+	ctx := context.Background()
+	c := m.Reader.(client.Client)
+	closeRuntime(t, c)
+	oldOwner := deployment(t, c, "web")
+	newOwner := deployment(t, c, "web-recreated")
+	rs := replicaSet(t, c, "web-old", map[string]string{pinKey: pinWithOwner(t, p, string(oldOwner.UID))})
+	revisionOwnedBy(rs, "Deployment", "apps/v1", newOwner)
+	if err := c.Update(ctx, rs); err != nil {
+		t.Fatal(err)
+	}
+	ownedBy(p, "ReplicaSet", "apps/v1", rs)
+	if err := m.Pin(ctx, p, "default", false); err == nil || !strings.HasPrefix(err.Error(), "RuntimeImageClosed:") {
+		t.Fatalf("closed runtime reused a pin after ReplicaSet adoption: %v", err)
+	}
+}
+
+func TestClosedRuntimeRejectsLegacyRevisionPinWithoutOwnerUID(t *testing.T) {
+	m, p := setup(t)
+	c := m.Reader.(client.Client)
+	closeRuntime(t, c)
+	rs := replicaSet(t, c, "web-legacy", map[string]string{pinKey: p.Annotations[pinKey]})
+	ownedBy(p, "ReplicaSet", "apps/v1", rs)
+	if err := m.Pin(context.Background(), p, "default", false); err == nil || !strings.HasPrefix(err.Error(), "RuntimeImageClosed:") {
+		t.Fatalf("closed runtime reused a pin without owner UID: %v", err)
+	}
+}
+
+func TestOpenRuntimeBindsLegacyRevisionPinToOwnerUID(t *testing.T) {
+	m, p := setup(t)
+	c := m.Reader.(client.Client)
+	rs := replicaSet(t, c, "web-legacy", map[string]string{pinKey: p.Annotations[pinKey]})
+	ownedBy(p, "ReplicaSet", "apps/v1", rs)
+	if err := m.Pin(context.Background(), p, "default", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := podPinOf(t, p).OwnerUID; got != string(rs.UID) {
+		t.Fatalf("Pod pin owner UID = %q, want %q", got, rs.UID)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(rs), rs); err != nil {
+		t.Fatal(err)
+	}
+	if got := rs.Annotations[pinKey]; got != p.Annotations[pinKey] {
+		t.Fatalf("legacy revision pin was not rebound: got %s, Pod has %s", got, p.Annotations[pinKey])
+	}
+}
+
+func TestClosedRuntimeListsReplicaSetsOncePerAdmissionRequest(t *testing.T) {
+	m, p := setup(t)
+	ctx := context.Background()
+	c := m.Reader.(client.WithWatch)
+	closeRuntime(t, c)
+	owner := deployment(t, c, "web")
+	current := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "web-new", UID: "rs-new"}}
+	previous := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{
+		Name: "web-old", UID: "rs-old",
+		Annotations: map[string]string{pinKey: pinWithOwner(t, p, string(owner.UID))},
+	}}
+	revisionOwnedBy(current, "Deployment", "apps/v1", owner)
+	revisionOwnedBy(previous, "Deployment", "apps/v1", owner)
+	if err := c.Create(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(ctx, previous); err != nil {
+		t.Fatal(err)
+	}
+	listCalls := 0
+	m.Reader = interceptor.NewClient(c, interceptor.Funcs{List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if _, ok := list.(*appsv1.ReplicaSetList); ok {
+			listCalls++
+		}
+		return cl.List(ctx, list, opts...)
+	}})
+	r := new(api.RuntimeImage)
+	if err := m.Reader.Get(ctx, client.ObjectKey{Name: "python-3.12"}, r); err != nil {
+		t.Fatal(err)
+	}
+	cache := &retainedRevisionCache{}
+	for range 2 {
+		allowed, err := m.priorWorkloadPin(ctx, current, r, cache)
+		if err != nil || !allowed {
+			t.Fatalf("retained pin lookup = %t, %v", allowed, err)
+		}
+	}
+	if listCalls != 1 {
+		t.Fatalf("ReplicaSets listed %d times, want once", listCalls)
 	}
 }
 
@@ -189,7 +455,7 @@ func TestConcurrentRevisionPinIsAdopted(t *testing.T) {
 	c := m.Reader.(client.WithWatch)
 	rs := replicaSet(t, c, "web-1", nil)
 	ownedBy(p, "ReplicaSet", "apps/v1", rs)
-	winner := p.Annotations[pinKey]
+	winner := pinWithOwner(t, p, string(rs.UID))
 	addGeneration(t, c, 8)
 	raced := false
 	m.Writer = interceptor.NewClient(c, interceptor.Funcs{Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
@@ -219,5 +485,17 @@ func TestCreateHandlerPatchesPodPin(t *testing.T) {
 	}
 	if !response.Allowed || !found {
 		t.Fatalf("Create did not pin the Pod: %+v", response)
+	}
+}
+
+func TestDeploymentPinHandlerDropsRolloutUndoPins(t *testing.T) {
+	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "app", Annotations: map[string]string{
+		pinKey: `{"id":"python-3.12","generation":1}`, "deployment.kubernetes.io/revision": "3"}}}
+	raw, _ := json.Marshal(d)
+	resp := DeploymentPinHandler{}.Handle(context.Background(), webhook.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Operation: admissionv1.Update, Object: runtime.RawExtension{Raw: raw}}})
+	if !resp.Allowed || len(resp.Patches) != 1 || resp.Patches[0].Operation != "remove" ||
+		resp.Patches[0].Path != "/metadata/annotations/runtime-generation.brewlet.sh~1python-3.12" {
+		t.Fatalf("response = %+v", resp)
 	}
 }

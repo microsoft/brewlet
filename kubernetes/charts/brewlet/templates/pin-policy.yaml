@@ -39,16 +39,17 @@ spec:
         variables.oldAnnotations.all(k, !k.startsWith(variables.prefix) || k in variables.newAnnotations)
       reason: Forbidden
       message: runtime-generation.brewlet.sh/ pins are written only by Brewlet admission and are immutable
-    # Admission may only add missing pins to an existing revision.
+    # Admission may only add missing pins to an existing revision, or rebind an
+    # existing pin to the revision's current owner after adoption (§7.3).
     - expression: >-
         !variables.admission || (request.operation == 'UPDATE' &&
-        variables.oldAnnotations.all(k, k in variables.newAnnotations && variables.newAnnotations[k] == variables.oldAnnotations[k]) &&
+        variables.oldAnnotations.all(k, k in variables.newAnnotations && (variables.newAnnotations[k] == variables.oldAnnotations[k] || k.startsWith(variables.prefix))) &&
         variables.newAnnotations.all(k, k in variables.oldAnnotations || k.startsWith(variables.prefix)) &&
         has(object.metadata.labels) == has(oldObject.metadata.labels) && (!has(object.metadata.labels) || object.metadata.labels == oldObject.metadata.labels) &&
         has(object.metadata.ownerReferences) == has(oldObject.metadata.ownerReferences) && (!has(object.metadata.ownerReferences) || object.metadata.ownerReferences == oldObject.metadata.ownerReferences) &&
         has(object.metadata.finalizers) == has(oldObject.metadata.finalizers) && (!has(object.metadata.finalizers) || object.metadata.finalizers == oldObject.metadata.finalizers))
       reason: Forbidden
-      message: brewlet-admission may only add runtime generation pins to existing workload revisions
+      message: brewlet-admission may only add or rebind runtime generation pins on existing workload revisions
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

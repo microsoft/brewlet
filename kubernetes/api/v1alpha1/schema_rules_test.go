@@ -80,6 +80,21 @@ func TestCRDVolumeMountPathsMatchNodePolicy(t *testing.T) {
 	}
 }
 
+func TestCRDRuntimeAdmissionModes(t *testing.T) {
+	props := crdSchema(t, "runtimeimages.yaml").Properties["spec"].Properties["admission"]
+	if props.Default == nil || *props.Default != "Open" {
+		t.Fatalf("admission default = %v, want Open", props.Default)
+	}
+	for _, tc := range []struct {
+		value string
+		valid bool
+	}{{"Open", true}, {"Closed", true}, {"Paused", false}} {
+		if got := schemaAccepts(t, &props, tc.value); got != tc.valid {
+			t.Errorf("CRD accepts admission mode %q = %v, want %v", tc.value, got, tc.valid)
+		}
+	}
+}
+
 func TestCRDRuntimeImagesRequireAnEntryLikeProfilePolicy(t *testing.T) {
 	props := crdSchema(t, "nodeprofiles.yaml").Properties["spec"]
 	for runtimes, valid := range map[string]bool{

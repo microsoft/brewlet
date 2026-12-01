@@ -39,6 +39,9 @@ func Runtime(r *api.RuntimeImage, old *api.RuntimeImage) error {
 	if !ValidID(r.Name) {
 		return fmt.Errorf("InvalidRuntimeImageID")
 	}
+	if r.Spec.Admission != "" && r.Spec.Admission != api.RuntimeAdmissionOpen && r.Spec.Admission != api.RuntimeAdmissionClosed {
+		return fmt.Errorf("invalid admission mode %q; must be Open or Closed", r.Spec.Admission)
+	}
 	if err := Source(r.Spec.Source.Image); err != nil {
 		return err
 	}
@@ -73,7 +76,12 @@ func Runtime(r *api.RuntimeImage, old *api.RuntimeImage) error {
 }
 func Approved(r *api.RuntimeImage) bool {
 	c := meta.FindStatusCondition(r.Status.Conditions, "Approved")
-	return r.DeletionTimestamp.IsZero() && Runtime(r, nil) == nil && c != nil && c.Status == metav1.ConditionTrue && c.ObservedGeneration == r.Generation && r.Status.Generation > 0 && r.Status.SourceImage == r.Spec.Source.Image && strings.HasSuffix(r.Spec.Source.Image, "@"+r.Status.Digest)
+	if !r.DeletionTimestamp.IsZero() || Runtime(r, nil) != nil || c == nil || c.Status != metav1.ConditionTrue ||
+		c.ObservedGeneration != r.Generation || r.Status.Generation <= 0 || r.Status.SourceImage != r.Spec.Source.Image ||
+		!strings.HasSuffix(r.Spec.Source.Image, "@"+r.Status.Digest) {
+		return false
+	}
+	return true
 }
 func MirrorPolicy(m map[string]string, allowed []string) error {
 	approved := make(map[string]bool, len(allowed))

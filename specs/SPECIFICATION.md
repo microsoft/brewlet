@@ -359,6 +359,7 @@ spec:
   user:                        # approved non-root numeric defaults (§8.4); immutable
     uid: 1000
     gid: 1000
+  admission: Open              # Open (default) or Closed to new workloads
   compatibility:               # informational; drives docs and tooling, not matching
     ecosystem: python
     abi: glibc-2.36
@@ -392,6 +393,23 @@ status:
 - `spec.user.uid` and `spec.user.gid` are required, MUST be non-zero, and are
   immutable: they identify approved numeric defaults (§7.2, §8.4) and are part of
   the ID's compatibility promise.
+- `spec.admission` is `Open` or `Closed` and defaults to `Open`. `Closed` stops
+  admission from creating new generation pins for unrelated workloads without
+  withdrawing node authorization or affecting running Pods. Pods of a revision
+  that already has a valid pin continue to be admitted, including scale-out,
+  replacement, and rollback. A new ReplicaSet may pin a closed runtime only if
+  another retained ReplicaSet owned by the same controller UID already has a
+  valid pin for that runtime ID and the same inventory UID; this includes
+  controllers such as Argo Rollouts. StatefulSet and DaemonSet
+  ControllerRevisions follow the same rule, matched by workload UID. Standalone
+  Pods, new Jobs, new workloads, and recreated controllers cannot acquire a pin
+  while closed; a workload with no retained same-epoch pin is treated as new.
+  Changing the field back to `Open` re-enables new pins and does not allocate a
+  generation.
+- Admission accepts a runtime only when its `Approved` condition observes the
+  current object generation. After any `RuntimeImage` spec update, new Pod
+  admission may briefly fail closed until the controller reconciles the
+  condition; this includes closing or reopening admission.
 - Changing `spec.source.image` is a **rotation**: the controller increments
   `status.generation` monotonically within `metadata.uid`; recovery must never
   reuse a generation for a different digest. Nodes that have the ID installed
@@ -850,7 +868,7 @@ constraint; the new revision's first Pod is pinned by admission as below.
 
 **Generation pins.** Every Brewlet Pod carries an admission-owned
 `runtime-generation.brewlet.sh/<runtime-id>` pin,
-`{"id":"java-21","inventoryUID":"<UID>","generation":7,"digest":"sha256:<64 hex>"}`,
+`{"id":"java-21","inventoryUID":"<UID>","ownerUID":"<workload UID>","generation":7,"digest":"sha256:<64 hex>"}`,
 for each selected runtime, propagated by CRI to the shim. Admission (§9)
 discards any user-supplied pin on Pod CREATE. For a Pod whose controller
 owner is a ReplicaSet (including Argo Rollouts and any other controller),
@@ -859,19 +877,35 @@ recorded on that revision object; if none exists, it pins the current allocated
 generation in `status.history` when it is not revoked, then records the pin on
 the revision with a conditional write, so every later Pod of that revision,
 including scale-out, replacement, and rollback Pods, receives the same
-generation. A standalone Pod is pinned to the current allocated generation
-under the same rule. Admission fails closed rather than falling back to an
-older generation when the current target is revoked. A revision pin from
-another epoch is denied with
-`RuntimeImageEpochMismatch`, a revoked one with `RuntimeImageRevoked`, one no
-longer in history (or with no approved generation) with
-`RuntimeGenerationUnavailable`, and malformed or contradictory values with
-`InvalidRuntimeGeneration`. A chart ValidatingAdmissionPolicy denies setting
-or changing pin annotations in the metadata of Pods, workloads, and revision
-objects by anyone except the admission service account, so pins cannot be
-forged after admission. The policy does not inspect Pod templates; a pin
+generation and workload UID. A ReplicaSet uses its controlling owner's UID (or
+its own UID when it has no controller); a ControllerRevision uses its
+controller UID; a Job uses its own UID. While `spec.admission` is `Closed`,
+existing pins are reusable only when their owner UID matches the current
+workload. A new ReplicaSet may receive a pin only if another retained ReplicaSet owned by
+the same controller UID and has a valid pin for the same runtime ID and
+inventory UID; this includes Argo Rollouts. StatefulSet and DaemonSet
+ControllerRevisions use the same rule. New Jobs, standalone Pods, and revisions
+without a retained same-workload pin are denied with `RuntimeImageClosed`. Pins
+created before owner UIDs were recorded cannot be reused while closed; reopen
+admission before restarting or rolling those workloads so their pins can be
+rebound. If a retained pin refers to a revoked or unavailable generation while
+admission is closed, reopen admission to allow a new revision to pin the
+approved target. Admission fails closed rather than falling back to an older
+generation when the current target is revoked.
+A pin from another epoch is denied with `RuntimeImageEpochMismatch`, a revoked
+one with `RuntimeImageRevoked`, one no longer in history (or with no approved
+generation) with `RuntimeGenerationUnavailable`, and malformed or contradictory
+values with `InvalidRuntimeGeneration`. A chart ValidatingAdmissionPolicy denies
+setting or changing pin annotations in the metadata of Pods, workloads, and
+revision objects by anyone except the admission service account, so pins cannot
+be forged after admission. Admission may add a missing revision pin, or rewrite
+an existing one only to rebind its owner UID while admission is `Open`; it
+changes no other metadata. The policy does not inspect Pod templates; a pin
 annotation placed in a template is inert because admission discards
-user-supplied pins on every Pod CREATE.
+user-supplied pins on every Pod CREATE. Because `kubectl rollout undo` copies a
+ReplicaSet's annotations onto its Deployment, a mutating webhook strips pin
+annotations from Deployment CREATE and UPDATE requests before the policy runs;
+the restored ReplicaSet keeps its own pin.
 
 The shim enforces the pin independently of admission. A selected runtime
 without a pin fails with `RuntimeGenerationPinMissing`; a malformed value with
@@ -1558,7 +1592,7 @@ selection remains an explicit workload decision.
   `UnsupportedArtifact`, `LaunchConfigMismatch`, `LaunchCommandRequired`,
   `LayerPathViolation`, `RootNotSupported`,
   `RuntimeImageUpdating`, `InvalidRuntimeGeneration`, `RuntimeImageEpochMismatch`,
-  `RuntimeImageRevoked`, `RuntimeImageAuthorizationExpired`,
+  `RuntimeImageClosed`, `RuntimeImageRevoked`, `RuntimeImageAuthorizationExpired`,
   `PrivilegeEscalationNotSupported`, `ExecStateUnavailable`,
   `StartupTaintTolerationNotSupported`, `node-advertisement-failed`,
   `ownership-fence-failed`.

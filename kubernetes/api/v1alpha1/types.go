@@ -43,12 +43,21 @@ type Compatibility struct {
 	Ecosystem string `json:"ecosystem,omitempty"`
 	ABI       string `json:"abi,omitempty"`
 }
+
+type RuntimeAdmission string
+
+const (
+	RuntimeAdmissionOpen   RuntimeAdmission = "Open"
+	RuntimeAdmissionClosed RuntimeAdmission = "Closed"
+)
+
 type RuntimeImageSpec struct {
-	Source           Source        `json:"source"`
-	Description      string        `json:"description,omitempty"`
-	User             User          `json:"user"`
-	Compatibility    Compatibility `json:"compatibility,omitempty"`
-	VolumeMountPaths []string      `json:"volumeMountPaths,omitempty"`
+	Source           Source           `json:"source"`
+	Description      string           `json:"description,omitempty"`
+	User             User             `json:"user"`
+	Compatibility    Compatibility    `json:"compatibility,omitempty"`
+	VolumeMountPaths []string         `json:"volumeMountPaths,omitempty"`
+	Admission        RuntimeAdmission `json:"admission,omitempty"`
 	// RevokedGenerations permanently revokes individual generations of this
 	// inventory epoch. It is append-only; approving the same source again
 	// allocates a new generation instead of restoring a revoked one.

@@ -46,6 +46,7 @@ func main() {
 	}
 	reader := m.GetAPIReader()
 	server.Register("/mutate-pods", &wa.Webhook{Handler: &admission.PodHandler{Mutator: &admission.PodMutator{Reader: reader, Writer: m.GetClient(), AllowedMirrorHosts: allowed}}})
+	server.Register("/mutate-deployments", &wa.Webhook{Handler: admission.DeploymentPinHandler{}})
 	server.Register("/validate-nodeprofiles", &wa.Webhook{Handler: &admission.InventoryHandler{Reader: reader, AllowedMirrorHosts: allowed}})
 	server.Register("/validate-runtimeimages", &wa.Webhook{Handler: &admission.InventoryHandler{Reader: reader, Runtime: true}})
 	server.Register("/validate-retirement-evidence", &wa.Webhook{Handler: &admission.InventoryHandler{Reader: reader, Evidence: true}})

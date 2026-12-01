@@ -62,7 +62,10 @@ func checkPin(pin node.Pin, r *api.RuntimeImage) error {
 	return nil
 }
 
-func latestPin(r *api.RuntimeImage) (node.Pin, error) {
+func latestPin(r *api.RuntimeImage, ownerUID string, allowClosed bool) (node.Pin, error) {
+	if r.Spec.Admission == api.RuntimeAdmissionClosed && !allowClosed {
+		return node.Pin{}, fmt.Errorf("RuntimeImageClosed: %s is closed to new workloads", r.Name)
+	}
 	g, ok := r.ApprovedTargetGeneration()
 	if !ok {
 		if r.GenerationRevoked(r.Status.Generation) {
@@ -70,7 +73,71 @@ func latestPin(r *api.RuntimeImage) (node.Pin, error) {
 		}
 		return node.Pin{}, fmt.Errorf("RuntimeGenerationUnavailable: %s has no retained approved target generation", r.Name)
 	}
-	return node.Pin{ID: r.Name, InventoryUID: string(r.UID), Generation: g.Generation, Digest: g.Digest}, nil
+	return node.Pin{ID: r.Name, InventoryUID: string(r.UID), OwnerUID: ownerUID, Generation: g.Generation, Digest: g.Digest}, nil
+}
+
+type retainedRevisionCache struct {
+	replicaSets         *appsv1.ReplicaSetList
+	controllerRevisions *appsv1.ControllerRevisionList
+}
+
+func revisionOwnerUID(revision client.Object) string {
+	switch revision.(type) {
+	case *appsv1.ReplicaSet, *appsv1.ControllerRevision:
+		if owner := metav1.GetControllerOf(revision); owner != nil {
+			return string(owner.UID)
+		}
+		if rs, ok := revision.(*appsv1.ReplicaSet); ok {
+			return string(rs.UID)
+		}
+	}
+	return string(revision.GetUID())
+}
+
+// priorWorkloadPin reports whether another retained revision of the same
+// workload UID already carries a valid pin for this epoch.
+func (m *PodMutator) priorWorkloadPin(ctx context.Context, revision client.Object, r *api.RuntimeImage, cache *retainedRevisionCache) (bool, error) {
+	ownerUID := revisionOwnerUID(revision)
+	if ownerUID == "" {
+		return false, nil
+	}
+	matches := func(obj client.Object) bool {
+		raw, ok := obj.GetAnnotations()[workload.RuntimeGenerationAnnotation(r.Name)]
+		if !ok {
+			return false
+		}
+		pin, err := node.ParsePin(raw, r.Name)
+		return err == nil && pin.OwnerUID == ownerUID && checkPin(pin, r) == nil
+	}
+	switch rev := revision.(type) {
+	case *appsv1.ReplicaSet:
+		if cache.replicaSets == nil {
+			cache.replicaSets = new(appsv1.ReplicaSetList)
+			if err := m.Reader.List(ctx, cache.replicaSets, client.InNamespace(rev.Namespace)); err != nil {
+				return false, &InventoryUnavailable{Cause: err}
+			}
+		}
+		for i := range cache.replicaSets.Items {
+			sibling := &cache.replicaSets.Items[i]
+			if sibling.UID != rev.UID && revisionOwnerUID(sibling) == ownerUID && matches(sibling) {
+				return true, nil
+			}
+		}
+	case *appsv1.ControllerRevision:
+		if cache.controllerRevisions == nil {
+			cache.controllerRevisions = new(appsv1.ControllerRevisionList)
+			if err := m.Reader.List(ctx, cache.controllerRevisions, client.InNamespace(rev.Namespace)); err != nil {
+				return false, &InventoryUnavailable{Cause: err}
+			}
+		}
+		for i := range cache.controllerRevisions.Items {
+			sibling := &cache.controllerRevisions.Items[i]
+			if sibling.UID != rev.UID && revisionOwnerUID(sibling) == ownerUID && matches(sibling) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func encodePin(p node.Pin) string {
@@ -159,6 +226,7 @@ func (m *PodMutator) Pin(ctx context.Context, p *corev1.Pod, namespace string, d
 	if len(runtimes) == 0 {
 		return nil
 	}
+	cache := &retainedRevisionCache{}
 	for attempt := 0; ; attempt++ {
 		revision, err := m.revisionObject(ctx, p, namespace)
 		if err != nil {
@@ -167,6 +235,10 @@ func (m *PodMutator) Pin(ctx context.Context, p *corev1.Pod, namespace string, d
 		pins := map[string]node.Pin{}
 		missing := map[string]string{}
 		for id, r := range runtimes {
+			ownerUID := ""
+			if revision != nil {
+				ownerUID = revisionOwnerUID(revision)
+			}
 			if revision != nil {
 				if raw, ok := revision.GetAnnotations()[workload.RuntimeGenerationAnnotation(id)]; ok {
 					pin, err := node.ParsePin(raw, id)
@@ -176,11 +248,25 @@ func (m *PodMutator) Pin(ctx context.Context, p *corev1.Pod, namespace string, d
 					if err := checkPin(pin, r); err != nil {
 						return err
 					}
+					if r.Spec.Admission == api.RuntimeAdmissionClosed && pin.OwnerUID != ownerUID {
+						return fmt.Errorf("RuntimeImageClosed: %s pin belongs to a different workload UID", r.Name)
+					}
+					if r.Spec.Admission != api.RuntimeAdmissionClosed && ownerUID != "" && pin.OwnerUID != ownerUID {
+						pin.OwnerUID = ownerUID
+						missing[workload.RuntimeGenerationAnnotation(id)] = encodePin(pin)
+					}
 					pins[id] = pin
 					continue
 				}
 			}
-			pin, err := latestPin(r)
+			allowClosed := false
+			if r.Spec.Admission == api.RuntimeAdmissionClosed && revision != nil {
+				allowClosed, err = m.priorWorkloadPin(ctx, revision, r, cache)
+				if err != nil {
+					return err
+				}
+			}
+			pin, err := latestPin(r, ownerUID, allowClosed)
 			if err != nil {
 				return err
 			}

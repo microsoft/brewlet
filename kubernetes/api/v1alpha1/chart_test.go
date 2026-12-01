@@ -226,8 +226,8 @@ func TestChartValuesSchemaValidation(t *testing.T) {
 	}
 }
 
-// revisionPinRule is admission's narrow revision write; the runtime-pins
-// policy limits it to adding missing runtime generation pin annotations.
+// revisionPinRule is admission's revision access; it reads sibling revisions
+// for closed-runtime checks and patches only missing generation-pin annotations.
 func revisionPinRule(role, rule map[string]any) bool {
 	name, _ := role["metadata"].(map[string]any)["name"].(string)
 	if !strings.HasSuffix(name, "-brewlet-admission") {
@@ -239,7 +239,7 @@ func revisionPinRule(role, rule map[string]any) bool {
 		}
 	}
 	for _, v := range rule["verbs"].([]any) {
-		if v != "get" && v != "patch" {
+		if v != "get" && v != "list" && v != "patch" {
 			return false
 		}
 	}
