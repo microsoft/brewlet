@@ -29,8 +29,8 @@ deliberately use a compatible platform runtime with its own documented agent
 path. Verify compatibility and overhead.
 
 With the [Maven plugin](maven-plugin.md),
-put `-javaagent:/app/agents/otel.jar` in the `javaArgs` configuration list; the
-generated argv places `javaArgs` before the class path and main class. Brewlet
+put `-javaagent:/app/agents/otel.jar` in the `process.args` configuration list;
+the generated argv places `args` before the class path and main class. Brewlet
 itself never adds `-javaagent`. A Pod `args` override replaces the descriptor's
 arguments and must preserve the complete intended invocation.
 

@@ -78,18 +78,26 @@ dependency directory is `/app/mods` instead. Inputs must be regular files,
 not symlinks; duplicate dependency filenames and unresolved dependencies fail
 the build.
 
-Unless `launch` is supplied, the plugin generates a descriptor with `java`
-as the `command` and `/app` as the working directory. It uses `mainClass`
-or, if omitted, the JAR's `Main-Class` manifest attribute. For a classpath
-application the arguments include `--class-path /app/app.jar:/app/lib/*`
-followed by the main class. With `module`, they instead include
+Unless `launch` is supplied, the plugin generates a descriptor with an empty
+`command` list and `/app` as the working directory. The runtime image's
+`ENTRYPOINT` is always the argv prefix. Application teams must match the
+selected runtime's documented invocation: leave `command` empty when its
+entrypoint launches Java, or configure `process.command` with `java` or the
+appropriate executable path when required. This list does not replace the runtime
+`ENTRYPOINT`. The generated arguments suppress the runtime image's `CMD`.
+
+The plugin uses `mainClass` or, if omitted, the JAR's `Main-Class` manifest
+attribute. For a classpath application the arguments include
+`--class-path /app/app.jar:/app/lib/*` followed by the main class.
+With `module`, they instead include
 `--module-path /app/app.jar:/app/mods --module MODULE[/MAINCLASS]`.
 At least a main class, a module or an explicit launch descriptor is required.
 
 #### Configuration
 
-Set scalar options in the POM or with the listed Maven properties. The list
-option `javaArgs` is POM configuration, not a `-D` property.
+Set scalar options in the POM or with the listed Maven properties. Process
+settings belong under a `<process>` element in the POM, matching the launch
+descriptor's structure; they are not `-D` properties.
 
 | POM configuration | Maven property | Optional | Default | Meaning |
 | --- | --- | --- | --- | --- |
@@ -101,10 +109,14 @@ option `javaArgs` is POM configuration, not a `-D` property.
 | `launch` | `brewlet.launch` | Yes | Generated descriptor | Path to an authoritative version-1 launch descriptor. The plugin validates it but does not rewrite it. |
 | `mainClass` | `brewlet.mainClass` | Yes | JAR's `Main-Class`, if present | Main class for the generated descriptor. |
 | `module` | `brewlet.module` | Yes | None | JPMS module name; also places dependencies under `/app/mods`. |
-| `javaArgs` | — | Yes | Empty list | Ordered list of JVM arguments placed before the generated classpath or module arguments. |
-| `appCdsArchive` | `brewlet.appCdsArchive` | Yes | None | Path to a prebuilt AppCDS archive to package as `/app/app.jsa`. |
+| `process.command` | — | Yes | Empty list | Downstream command tokens before `args`, appended after the runtime image's `ENTRYPOINT`. |
+| `process.args` | — | Yes | Empty list | Ordered launcher arguments placed before the generated classpath or module arguments. |
+| `process.workingDir` | — | Yes | `/app` | Absolute working directory in the runtime filesystem. |
+| `process.env` | — | Yes | Empty list | Ordered environment defaults as `entry` elements with `name` and `value`. |
 
-For example, configure lists and the compiler target in the project POM:
+For a runtime that expects the application to name `java`, configure the
+process settings and compiler target in the project POM as follows. Omit
+`process.command` when the runtime's entrypoint already launches Java.
 
 ```xml
 <properties>
@@ -117,24 +129,58 @@ For example, configure lists and the compiler target in the project POM:
       <artifactId>brewlet-maven-plugin</artifactId>
       <version>0.13.1</version>
       <configuration>
-        <javaArgs>
-          <javaArg>-Xmx512m</javaArg>
-        </javaArgs>
+        <process>
+          <command>
+            <arg>java</arg>
+          </command>
+          <args>
+            <arg>-Xmx512m</arg>
+          </args>
+          <workingDir>/app</workingDir>
+          <env>
+            <entry>
+              <name>APP_MODE</name>
+              <value>production</value>
+            </entry>
+          </env>
+        </process>
       </configuration>
     </plugin>
   </plugins>
 </build>
 ```
 
-An explicit `launch` overrides generated launch configuration, including
-`mainClass` and `javaArgs`. The `module` option still
-determines the dependency directory; make the descriptor match that layout.
-The Pod must select an approved, compatible runtime ID.
+For a single token, either list can use scalar shorthand:
 
-For AppCDS, the plugin preserves the archive's modification time and adds
-`-XX:SharedArchiveFile=/app/app.jsa -Xshare:auto` after `javaArgs` in the
-generated descriptor. A supplied `launch` must reference the archive itself.
-Runtime rotation can change the JDK build, so archive use is best-effort.
+```xml
+<process>
+  <command>java</command>
+  <args>-Xlog:gc,safepoint</args>
+</process>
+```
+
+Each scalar is one token, even when it contains spaces or commas. Use separate
+`<arg>` elements for multiple tokens.
+
+Environment entries require both a name and a value; use `<value/>` for an
+empty value. Names must be unique and cannot be `PATH`, contain `=`, or be
+empty. Values are baked into the application artifact and serve as defaults
+that Kubernetes environment variables can override, so do not put secrets
+there. The configured working directory must be an absolute path.
+Kubernetes `workingDir` overrides it when set on the Pod.
+
+An explicit `launch` overrides generated launch configuration, including
+all `process` settings and `mainClass`. The `module` option still determines
+the dependency directory; make the descriptor match that layout. The Pod must
+select an approved, compatible runtime ID.
+
+Configured `process.args` precede the main class or module; they are not
+trailing arguments passed to `main`. Use a hand-written `launch.json` for a complete
+argument vector, including application arguments.
+
+The plugin packages only the project JAR and resolved dependencies. To ship
+additional files such as CDS archives or agents, use the generic CLI's
+`--layer` option and configure their paths and arguments in `launch.json`.
 
 ### `push`
 

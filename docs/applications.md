@@ -172,7 +172,10 @@ mvn package sh.brewlet:brewlet-maven-plugin:0.13.1:build \
 ```
 
 The plugin requires Java 17 or later and a matching `brewlet` CLI on the
-`PATH` (or set `-Dbrewlet.executable`). It does not generate Kubernetes
-manifests, choose Pod runtime annotations or apply workloads. See
+`PATH` (or set `-Dbrewlet.executable`). Its generated `command` defaults to
+empty, so the application team must select a runtime whose entrypoint
+launches Java or configure the plugin's `process.command` list explicitly.
+It does not generate Kubernetes manifests, choose Pod runtime annotations or
+apply workloads. See
 [Java applications](java.md) and the
 [Maven plugin reference](maven-plugin.md).

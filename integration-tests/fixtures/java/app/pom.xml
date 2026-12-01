@@ -24,7 +24,12 @@
     <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId><version>3.5.1</version></plugin>
     <plugin>
       <groupId>sh.brewlet</groupId><artifactId>brewlet-maven-plugin</artifactId><version>0.13.1</version>
-      <configuration><mainClass>sh.brewlet.fixture.Main</mainClass></configuration>
+      <configuration>
+        <mainClass>sh.brewlet.fixture.Main</mainClass>
+        <process>
+          <command>java</command>
+        </process>
+      </configuration>
     </plugin>
   </plugins></build>
 </project>
