@@ -128,6 +128,6 @@ python3 site/scripts/tutorial_check.py
 Linux mounts, real scheduling or provider behavior. `make acceptance` checks
 recorded evidence; it does not create a cluster. `tutorial_check.py` checks the
 local deployment guide's shell structure. With `--run` it executes the guide on
-one new private kind cluster named `brewlet`, including HTTP, source rotation,
+one new private kind cluster with a random `brewlet-` name, including HTTP, source rotation,
 old-generation Pod retention and normal cleanup. Native kernel tests need
 isolated Linux privileges; a skipped kernel test is not real-node proof.
