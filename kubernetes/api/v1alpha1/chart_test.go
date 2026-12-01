@@ -226,6 +226,124 @@ func TestChartValuesSchemaValidation(t *testing.T) {
 	}
 }
 
+func TestChartMandatoryAdmissionAndFailurePolicies(t *testing.T) {
+	requireHelm(t)
+	render := func(args ...string) ([]byte, error) {
+		base := []string{"template", "test", "../../charts/brewlet", "--namespace", "brewlet-system"}
+		return exec.Command("helm", append(base, args...)...).CombinedOutput()
+	}
+	for _, tc := range []struct {
+		name        string
+		args        []string
+		profileFail admissionv1.FailurePolicyType
+	}{
+		{"default", nil, admissionv1.Fail},
+		{"profile-fail-open", []string{"--set", "admission.nodeProfileFailurePolicy=Ignore"}, admissionv1.Ignore},
+		{"schema-bypass", []string{"--skip-schema-validation", "--set", "admission.enabled=false"}, admissionv1.Fail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := render(tc.args...)
+			if err != nil {
+				t.Fatalf("template: %v: %s", err, out)
+			}
+			type hookExpectation struct {
+				kind, path string
+				policy     admissionv1.FailurePolicyType
+			}
+			expected := map[string]hookExpectation{
+				"pods.brewlet.sh":                {"MutatingWebhookConfiguration", "/mutate-pods", admissionv1.Fail},
+				"deployment-pins.brewlet.sh":     {"MutatingWebhookConfiguration", "/mutate-deployments", admissionv1.Fail},
+				"nodeprofiles.brewlet.sh":        {"ValidatingWebhookConfiguration", "/validate-nodeprofiles", tc.profileFail},
+				"runtimeimages.brewlet.sh":       {"ValidatingWebhookConfiguration", "/validate-runtimeimages", admissionv1.Fail},
+				"retirement-evidence.brewlet.sh": {"ValidatingWebhookConfiguration", "/validate-retirement-evidence", admissionv1.Fail},
+			}
+			seen := map[string]bool{}
+			checkHook := func(kind, name string, policy *admissionv1.FailurePolicyType, service *admissionv1.ServiceReference) {
+				t.Helper()
+				want, ok := expected[name]
+				if !ok {
+					return
+				}
+				if seen[name] {
+					t.Fatalf("duplicate webhook %s", name)
+				}
+				seen[name] = true
+				if kind != want.kind || policy == nil || *policy != want.policy || service == nil ||
+					service.Name != "brewlet-admission" || service.Namespace != "brewlet-system" ||
+					service.Path == nil || *service.Path != want.path {
+					t.Errorf("webhook %s has unexpected kind, policy, or service: %s %v %+v", name, kind, policy, service)
+				}
+			}
+			var deployment, service bool
+			var runtimeRules []admissionv1.RuleWithOperations
+			decoder := kyaml.NewYAMLOrJSONDecoder(bytes.NewReader(out), 4096)
+			for {
+				var raw json.RawMessage
+				if err := decoder.Decode(&raw); err == io.EOF {
+					break
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				var item struct {
+					Kind     string
+					Metadata struct{ Name string }
+				}
+				if err := json.Unmarshal(raw, &item); err != nil {
+					t.Fatal(err)
+				}
+				switch item.Kind {
+				case "Deployment":
+					deployment = deployment || item.Metadata.Name == "brewlet-admission"
+				case "Service":
+					service = service || item.Metadata.Name == "brewlet-admission"
+				case "MutatingWebhookConfiguration":
+					var configuration admissionv1.MutatingWebhookConfiguration
+					if err := json.Unmarshal(raw, &configuration); err != nil {
+						t.Fatal(err)
+					}
+					for _, hook := range configuration.Webhooks {
+						checkHook(item.Kind, hook.Name, hook.FailurePolicy, hook.ClientConfig.Service)
+					}
+				case "ValidatingWebhookConfiguration":
+					var configuration admissionv1.ValidatingWebhookConfiguration
+					if err := json.Unmarshal(raw, &configuration); err != nil {
+						t.Fatal(err)
+					}
+					for _, hook := range configuration.Webhooks {
+						checkHook(item.Kind, hook.Name, hook.FailurePolicy, hook.ClientConfig.Service)
+						if hook.Name == "runtimeimages.brewlet.sh" {
+							runtimeRules = hook.Rules
+						}
+					}
+				}
+			}
+			if !deployment || !service {
+				t.Fatalf("required admission deployment or service missing: deployment=%t service=%t", deployment, service)
+			}
+			for name := range expected {
+				if !seen[name] {
+					t.Errorf("required webhook %s missing", name)
+				}
+			}
+			for _, operation := range []admissionv1.OperationType{admissionv1.Create, admissionv1.Update, admissionv1.Delete} {
+				found := false
+				for _, rule := range runtimeRules {
+					if slices.Contains(rule.Operations, operation) && slices.Contains(rule.APIGroups, "node.brewlet.sh") &&
+						slices.Contains(rule.APIVersions, "v1alpha1") && slices.Contains(rule.Resources, "runtimeimages") {
+						found = true
+					}
+				}
+				if !found {
+					t.Errorf("RuntimeImage webhook does not match %s", operation)
+				}
+			}
+		})
+	}
+	if out, err := render("--set", "admission.enabled=false"); err == nil || !bytes.Contains(out, []byte("enabled")) {
+		t.Fatalf("disabling required admission should be rejected: %v: %s", err, out)
+	}
+}
+
 // revisionPinRule is admission's revision access; it reads sibling revisions
 // for closed-runtime checks and patches only missing generation-pin annotations.
 func revisionPinRule(role, rule map[string]any) bool {

@@ -1,4 +1,3 @@
-{{- if .Values.admission.enabled }}
 {{- $ca := genCA "brewlet-admission-ca" 365 }}
 {{- $dns := printf "brewlet-admission.%s.svc" .Release.Namespace }}
 {{- $cert := genSignedCert $dns nil (list $dns (printf "%s.cluster.local" $dns)) 365 $ca }}
@@ -170,7 +169,8 @@ webhooks:
   - name: runtimeimages.brewlet.sh
     admissionReviewVersions: [v1]
     sideEffects: None
-    failurePolicy: {{ .Values.admission.nodeProfileFailurePolicy }}
+    # Reference checks must run before revocation or deletion is accepted.
+    failurePolicy: Fail
     timeoutSeconds: 5
     clientConfig:
       caBundle: {{ $bundle }}
@@ -193,4 +193,3 @@ webhooks:
         apiGroups: [node.brewlet.sh]
         apiVersions: [v1alpha1]
         resources: [noderetirementevidences]
-{{- end }}

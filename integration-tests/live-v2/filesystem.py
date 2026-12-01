@@ -1,9 +1,9 @@
-"""Real-node read-only runtime and mount-policy enforcement, including admission loss."""
+"""Real-node read-only runtime and mount-policy enforcement, including admission bypass."""
 
 import copy
 import json
 
-from harness import require
+from harness import IDS, require
 
 
 PROBE = r"""
@@ -94,18 +94,15 @@ def execute(h):
     h.record("admission defaults immutable roots and rejects writable roots plus read-only/read-write runtime overlays",
              {"denied": [reason for _, reason in cases]}, ["FS-01", "FS-02"])
 
-    h.kubectl("scale", "deployment/brewlet-admission", "-n", h.control_namespace, "--replicas=0")
+    pin = h.runtime_image_pin("python")
+    h.bypass_admission()
     try:
-        h.wait("private admission deployment stopped", lambda:
-               h.get("deployment", "brewlet-admission", h.control_namespace).get("status", {}).get("replicas", 0) == 0)
         for pod, reason in cases:
             pod = copy.deepcopy(pod)
+            pod["metadata"]["annotations"]["runtime-generation.brewlet.sh/" + IDS["python"]] = json.dumps(pin)
             h.apply(pod)
             h.no_start(pod["metadata"]["name"], reason)
-            delete(pod["metadata"]["name"])
-        h.record("shim independently refuses writable roots and runtime overlays while admission is unavailable",
-                 {"denied": [reason for _, reason in cases]}, ["FS-01", "FS-02"])
+        h.record("shim independently refuses writable roots and runtime overlays when mutation is bypassed",
+                 {"denied": [reason for _, reason in cases], "pin": pin}, ["FS-01", "FS-02"])
     finally:
-        h.kubectl("scale", "deployment/brewlet-admission", "-n", h.control_namespace, "--replicas=1")
-        h.kubectl("rollout", "status", "deployment/brewlet-admission", "-n", h.control_namespace,
-                  "--timeout=180s", timeout=200)
+        h.restore_admission()

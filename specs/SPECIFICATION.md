@@ -440,8 +440,9 @@ status:
   unchanged. This is the only way to reapprove a previously revoked digest: it
   becomes a new, distinct generation rather than un-revoking the old one.
 - Creating, updating, or deleting `RuntimeImage` is the approval act; it SHOULD be
-  restricted to platform administrators through RBAC. Validating admission applies
-  the same checks as the reconciler, which remains the enforcement point.
+  restricted to platform administrators through RBAC. The validating webhook and
+  reconciler check inventory policy; the webhook also checks workload references
+  before generation revocation and deletion.
 
 **Revocation and inventory epochs.** `metadata.uid` is the inventory epoch,
 persisted with every generation, generation pin, and rollout trigger. Deleting
@@ -453,8 +454,9 @@ Deleting the resource, setting `Approved=False`, or making its source invalid
 revokes authorization for new starts. Deletion is refused while anything still
 pins one of the epoch's generations: admission denies the `DELETE` with
 `RuntimeImageReferenced`, and `brewlet k8s runtime remove` refuses before
-mutating anything, even with `--force`. Because the webhook fails closed, a
-`RuntimeImage` cannot be deleted while admission is unavailable. For the
+mutating anything, even with `--force`. The required `RuntimeImage` webhook
+fails closed for creates, updates and deletes, so the API server rejects these
+requests while admission is unavailable. For the
 revocation and deletion guard flowchart, see [Appendix A](#appendix-a-admission-and-execution-diagrams). The operator withdraws its capability
 labels, or confirms the node-wide startup fence when provider-pinned labels
 cannot be removed (§9.2), and the provisioner atomically publishes a revoked
@@ -482,7 +484,7 @@ Node-local authorization has a short expiry (default `5m`, renewed by the
 provisioner only after fresh inventory and ownership checks). An unreachable
 node cannot retain approval indefinitely: expired authorization makes new
 starts fail closed with `RuntimeImageAuthorizationExpired`, even when
-admission fails open. Revocation propagation is bounded by this expiry, not
+admission is bypassed. Revocation propagation is bounded by this expiry, not
 instantaneous. Operators may shorten it at the availability cost of blocking
 new starts during control-plane outages. Provisioner restart cannot extend an
 authorization without rechecking the cluster.
@@ -1286,7 +1288,7 @@ normal Kubernetes and image identity behavior, subject to cluster policy.
 - **The shim enforces the rule independently for selected containers**: a process UID, primary GID,
   or supplementary GID of 0 in the CRI-provided spec fails `Create` or `Exec`
   with `RootNotSupported`. Because CRI yields
-  UID 0 when no user is set, a selected container that bypassed fail-open
+  UID 0 when no user is set, a selected container that bypassed
   admission fails closed rather than running as root.
 - When the pod does not set `HOME`, the shim sets it from the runtime image's
   `/etc/passwd` entry for the process UID, or `/tmp` when the UID has no entry.
@@ -1297,6 +1299,13 @@ normal Kubernetes and image identity behavior, subject to cluster policy.
   must use an image that provides one for the chosen identity.
 
 ## 9. Admission and scheduling
+
+Supported deployments MUST install and maintain the Brewlet admission service
+and its webhooks. The Pod and Deployment pin mutating webhooks and the
+`RuntimeImage` and `NodeRetirementEvidence` validating webhooks MUST use
+`failurePolicy: Fail`; the `NodeProfile` validating webhook MAY use `Ignore`.
+The Helm chart always installs admission. These guarantees assume administrators
+do not remove or alter the webhook configurations.
 
 For every `runtimeClassName: brewlet` pod on CREATE, `brewlet-admission`:
 
@@ -1339,7 +1348,7 @@ For every `runtimeClassName: brewlet` pod on CREATE, `brewlet-admission`:
 - **Does not** read the application artifact from the registry, and therefore
   never defaults per-container runtime selections from it. Artifact-side
   constraints (layer rules and platforms) are enforced by
-  the shim and by kubelet's pull, so fail-open admission never weakens them.
+  the shim and by kubelet's pull, even if admission is bypassed.
 
 *Non-normative:* `brewlet-admission` does not restrict which namespaces may
 use an approved ID. Platforms that need this (licensing, compliance tiers,
@@ -1395,7 +1404,7 @@ workloads until provisioning establishes readiness:
   application pods MUST NOT tolerate the startup taint; admission rejects
   matching tolerations, including wildcard `Exists` tolerations, with
   `StartupTaintTolerationNotSupported`. This is a scheduling fence, not an
-  execution authority: fail-open admission or an already-bound pod cannot
+  execution authority: bypassed admission or an already-bound pod cannot
   bypass the shim's local authorization and generation checks.
 - The authorized provisioner validates the baseline and eager roots,
   reconciles capability labels against the approved inventory, publishes the
@@ -1601,7 +1610,7 @@ selection remains an explicit workload decision.
   StatefulSets, and DaemonSets exists only when rotation restarts are enabled
   in the chart (§7.6).
 - **Trust boundaries.** The privileged provisioner, host-path layout under
-  `/opt/brewlet`, fail-open admission, and runc isolation are part of the
+  `/opt/brewlet`, admission enforcement and possible bypass, and runc isolation are part of the
   deployment threat model (§7, §8.2, §9).
 
 ## 13. Observability
@@ -1667,7 +1676,7 @@ interceptor or provider validation, not just by setting labels in a fixture.
 | Native application with no ready node of its required architecture | Preserve standard architecture selection, admit pending capacity, and schedule only on that architecture when it becomes available. An unconstrained unsupported pull must not be reported as successful autoscaling. |
 | Pinned label removal/value-change refusal | Use and confirm the node-wide fallback for Eager withdrawal; reject readiness for an OnDemand pin or stale capability, and retain the fence through cleanup until pool configuration is corrected. |
 | Both withdrawal and fallback-taint writes fail | Report blocked progress; do not complete rotation exclusion or deletion based on an unconfirmed fence. |
-| Rotation/revocation behind retained pinned labels | Report node-wide exclusions for all affected IDs; preserve running leases and reject unauthorized or revoked-pin starts even for already-bound pods or fail-open admission. Revalidate all affected inventory before releasing the fence. |
+| Rotation/revocation behind retained pinned labels | Report node-wide exclusions for all affected IDs; preserve running leases and reject unauthorized or revoked-pin starts even for already-bound pods or bypassed admission. Revalidate all affected inventory before releasing the fence. |
 | Claim-release resource-version race or recreated Node | Re-read and revalidate Node UID, owner, and absence of runtime state before retrying a conditional release; never release a replacement/foreign claim. |
 | Rotation restart selection with lease evidence | Restart a pod named in a retained older-generation binding even if it started after completion; skip a pre-completion pod only when a fresh, complete, post-start observation of its node lists no older binding; otherwise fall back to the start-time rule. |
 | Operator restart writes under the chart admission policy | Allow only one selected `runtime-rollout.brewlet.sh/<id>` trigger change on opted-in Brewlet workloads; deny image, command, replica, label, opt-in, and other annotation changes, create/delete, non-opted-in workloads, protected namespaces, and namespaces outside a configured allowlist. |

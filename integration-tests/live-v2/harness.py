@@ -889,7 +889,7 @@ class Harness:
                   "--set-string", "provisioner.gc.grace=20s",
                   "--set-string", "provisioner.gc.sweepInterval=2s"],
                  timeout=240)
-        # Fail-open webhook availability is not proof of admission execution.
+        # Wait for the webhook itself before exercising admission.
         self.kubectl("-n", self.control_namespace, "rollout", "status",
                      "deployment/brewlet-admission", "--timeout=120s", timeout=150)
         self.wait_inventory_admission(self.runtime_images[self.probe_language]["before"])
@@ -2000,7 +2000,8 @@ class Harness:
             self.install()
             if self.scenario in ("complete", "pr"):
                 self.phase = "api-admission-contract"
-                from admission_contract import exercise as verify_admission
+                from admission_contract import availability as verify_admission_availability, exercise as verify_admission
+                verify_admission_availability(self)
                 verify_admission(self)
                 from authority_checks import initial_fence
                 initial_fence(self)

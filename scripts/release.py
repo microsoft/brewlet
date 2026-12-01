@@ -357,13 +357,11 @@ def validate_payloads(output, config):
     require(contents["brewlet/LICENSE.txt"][0] == (ROOT / "LICENSE.txt").read_bytes(), "chart license mismatch")
     for source in (ROOT / "kubernetes/charts/brewlet/crds").glob("*.yaml"):
         require(contents["brewlet/crds/" + source.name][0] == source.read_bytes(), "packaged CRD mismatch")
-    for args in ([], ["--set", "admission.enabled=false"], ["--set", "dashboard.enabled=true"],
+    for args in ([], ["--set", "admission.nodeProfileFailurePolicy=Ignore"], ["--set", "dashboard.enabled=true"],
                  ["--set-json", 'provisioner.profiles=[{"name":"render-check","spec":{"nodePool":{"key":"release.test/pool","names":["isolated"]},"runtimeImages":[{"id":"render-check"}]}}]']):
         rendered = run(["helm", "template", "brewlet", chart, *args])
         for component in config["images"]:
             if component == "dashboard" and args != ["--set", "dashboard.enabled=true"]:
-                continue
-            if component == "admission" and args == ["--set", "admission.enabled=false"]:
                 continue
             image = image_identity(output / ("image-" + component), component, config)
             require(config["images"][component] + "@" + image["digest"] in rendered,

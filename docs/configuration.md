@@ -57,7 +57,7 @@ operator and worker startup checks that durations are positive.
 | Key | Type | Default | Valid values and constraints | Checked by |
 | --- | --- | --- | --- | --- |
 | `operator.image` | string | `ghcr.io/microsoft/brewlet-operator:VERSION` | Non-empty image reference by tag or `@sha256:` digest. Also runs the uninstall pre-delete Job. | Schema, kubelet pull |
-| `admission.image` | string | `ghcr.io/microsoft/brewlet-admission:VERSION` | Non-empty image reference. Used only when `admission.enabled` is `true`. | Schema, kubelet pull |
+| `admission.image` | string | `ghcr.io/microsoft/brewlet-admission:VERSION` | Non-empty image reference for the required admission service. | Schema, kubelet pull |
 | `provisioner.image` | string | `ghcr.io/microsoft/brewlet-node-provisioner:VERSION` | Non-empty image reference for the privileged node worker, including the shim. Workers pull it with `IfNotPresent`. | Schema, kubelet pull |
 | `dashboard.image` | string | `ghcr.io/microsoft/brewlet-dashboard:VERSION` | Non-empty image reference. Used only when `dashboard.enabled` is `true`. | Schema, kubelet pull |
 
@@ -128,24 +128,26 @@ admission webhook and each node worker. See
 
 ### Admission
 
+The chart always installs the admission Deployment and its mutating and
+validating webhooks. Admission cannot be disabled through Helm values.
+
 | Key | Type | Default | Valid values and constraints | Checked by |
 | --- | --- | --- | --- | --- |
-| `admission.enabled` | boolean | `true` | `true` or `false`. See below. | Schema |
-| `admission.nodeProfileFailurePolicy` | string | `Fail` | `Fail` or `Ignore`, case-sensitive. Failure policy of the `NodeProfile` and `RuntimeImage` validating webhooks when the admission service is unreachable. | Schema, API server |
+| `admission.nodeProfileFailurePolicy` | string | `Fail` | `Fail` or `Ignore`, case-sensitive. Failure policy of the `NodeProfile` validating webhook. | Schema, API server |
 
-With `admission.enabled: false`, the chart installs no admission Deployment and
-no mutating or validating webhooks. Pods that select a runtime then do not get
-node-capability scheduling constraints or a defaulted read-only root
-filesystem, and `NodeProfile`, `RuntimeImage` and `NodeRetirementEvidence`
-writes are not validated at admission. The runtime-selection
-`ValidatingAdmissionPolicy` is still installed, the operator still validates
-`NodeProfile`s before acting on them, and the shim still enforces its checks.
+With `nodeProfileFailurePolicy: Ignore`, the API server may accept
+`NodeProfile` creates and updates without webhook validation when the webhook
+cannot be called; explicit webhook denials are still enforced. The operator
+validates profiles before acting on them.
 
-With `nodeProfileFailurePolicy: Ignore`, `NodeProfile` and `RuntimeImage` writes
-are accepted unvalidated while the admission service is down. The Pod mutating
-webhook always fails open (`Ignore`), and the `NodeRetirementEvidence` webhook
-always fails closed (`Fail`). There is no generic `admission.failurePolicy`
-value.
+The Pod and Deployment pin mutating webhooks and the `RuntimeImage` and
+`NodeRetirementEvidence` validating webhooks always use `failurePolicy: Fail`.
+If admission is unavailable, the API server rejects matching requests,
+including Brewlet Pod creates and `RuntimeImage` creates, updates and deletes,
+until it is restored. Existing running containers are not stopped merely
+because admission is unavailable. The guarantee assumes administrators do not
+remove or alter the installed webhook configurations. There is no generic
+`admission.failurePolicy` value.
 
 ### RuntimeClass
 

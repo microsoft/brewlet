@@ -69,6 +69,66 @@ class ProjectWork(unittest.TestCase):
         return instance
 
 
+class FilesystemShimTests(ProjectWork):
+    def filesystem_harness(self):
+        instance = self.harness(scenario="accounting", pinned=False, local_language="python")
+        instance.executable = mock.Mock(return_value=["python"])
+        instance.apply = mock.Mock()
+        instance.wait = mock.Mock()
+        instance.delete = mock.Mock()
+        instance.record = mock.Mock()
+        output = json.dumps({"volume": "explicit volume"})
+        instance.exec = mock.Mock(return_value=SimpleNamespace(stdout=output))
+
+        def kubectl(*args, **kwargs):
+            if args[0] == "logs":
+                text = "explicit temporary volume" if args[-1] == "filesystem-temp" else output
+                return SimpleNamespace(stdout=text)
+            if "-o" in args:
+                return SimpleNamespace(stdout=json.dumps({"spec": {"containers": [
+                    {"securityContext": {"readOnlyRootFilesystem": True}}]}}))
+            pod = json.loads(kwargs["input"])
+            reason = ("ReadOnlyRootRequired" if pod["metadata"]["name"] == "filesystem-writable"
+                      else "RuntimeMountNotAllowed")
+            return SimpleNamespace(returncode=1, stderr=reason)
+
+        instance.kubectl = mock.Mock(side_effect=kubectl)
+        pin = {"id": h.IDS["python"], "inventoryUID": "epoch",
+               "generation": 2, "digest": "sha256:" + "a" * 64}
+        instance.runtime_image_pin = mock.Mock(return_value=pin)
+        instance.bypass_admission = mock.Mock()
+        instance.restore_admission = mock.Mock()
+        instance.no_start = mock.Mock()
+        return instance, pin
+
+    def test_bypassed_filesystem_probes_carry_the_current_pin(self):
+        from filesystem import execute
+        instance, pin = self.filesystem_harness()
+        execute(instance)
+        expected = [("filesystem-writable", "ReadOnlyRootRequired"),
+                    ("filesystem-mount-false", "RuntimeMountNotAllowed"),
+                    ("filesystem-mount-true", "RuntimeMountNotAllowed")]
+        self.assertEqual(expected, [call.args for call in instance.no_start.call_args_list])
+        names = {name for name, _ in expected}
+        pods = [call.args[0] for call in instance.apply.call_args_list
+                if call.args[0]["metadata"]["name"] in names]
+        self.assertEqual(names, {pod["metadata"]["name"] for pod in pods})
+        for pod in pods:
+            self.assertEqual(pin, json.loads(
+                pod["metadata"]["annotations"]["runtime-generation.brewlet.sh/" + h.IDS["python"]]))
+            self.assertEqual(instance.node, pod["spec"]["nodeName"])
+        instance.bypass_admission.assert_called_once()
+        instance.restore_admission.assert_called_once()
+
+    def test_failed_shim_probe_restores_admission(self):
+        from filesystem import execute
+        instance, _ = self.filesystem_harness()
+        instance.no_start.side_effect = RuntimeError("shim probe failed")
+        with self.assertRaisesRegex(RuntimeError, "shim probe failed"):
+            execute(instance)
+        instance.restore_admission.assert_called_once()
+
+
 class ProductionContextTests(ProjectWork):
     def source_fixture(self):
         from acceptance import evidence_test
@@ -1107,7 +1167,8 @@ class CallbackOrderTests(ProjectWork):
                 calls.append("observer_stop")
 
         modules = {
-            "admission_contract": SimpleNamespace(exercise=callback("admission_contract")),
+            "admission_contract": SimpleNamespace(availability=callback("admission_availability"),
+                                                  exercise=callback("admission_contract")),
             "authority_checks": SimpleNamespace(initial_fence=callback("initial_fence")),
             "profile_cli": SimpleNamespace(exercise=callback("profile_cli")),
             "runtime_contract": SimpleNamespace(durable_generations=callback("durable_generations"),
@@ -1136,7 +1197,7 @@ class CallbackOrderTests(ProjectWork):
             self.assertEqual(instance.execute(), 0)
         self.assertEqual(calls, [
             "preflight", "provision_cluster", "prepare_images", "bootstrap_delivery",
-            "install", "admission_contract", "initial_fence", "revision_pin_policy",
+            "install", "admission_availability", "admission_contract", "initial_fence", "revision_pin_policy",
             "startup", "profile_cli", "observer_start", "application_execution", "pins_and_rotation",
             "observability", "observer_stop", "durable_generations", "protected_identity", "rotation_participants",
             "filesystem", "accounting", "delivery", "container_roles", "lifecycle",
@@ -1161,7 +1222,7 @@ class CallbackOrderTests(ProjectWork):
                              for gap in instance.result["gaps"]))
         self.assertEqual(instance.result["selectedScenario"], "pr")
         self.assertFalse(instance.result["fullAcceptance"])
-        for name in ("admission_contract", "initial_fence", "startup", "profile_cli", "application_execution",
+        for name in ("admission_availability", "admission_contract", "initial_fence", "startup", "profile_cli", "application_execution",
                      "revision_pin_policy", "pins_and_rotation", "observability", "durable_generations",
                      "protected_identity", "pinned_revocation", "production_cleanup", "destroy"):
             self.assertIn(name, calls)

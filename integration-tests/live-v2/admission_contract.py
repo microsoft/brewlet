@@ -132,6 +132,107 @@ def profile_webhook(h):
     return candidates[0]
 
 
+def availability(h):
+    deployment = h.get("deployment", "brewlet-admission", h.control_namespace)
+    metadata = deployment["metadata"]
+    require(metadata.get("uid")
+            and metadata.get("annotations", {}).get("meta.helm.sh/release-name") == h.cluster
+            and metadata.get("annotations", {}).get("meta.helm.sh/release-namespace") == h.control_namespace,
+            "admission outage requires the private release deployment")
+    deployment_uid = metadata["uid"]
+    replicas = deployment["spec"].get("replicas", 1)
+    require(type(replicas) is int and replicas > 0, "admission deployment is not running")
+
+    def policies():
+        return {hook["name"]: hook.get("failurePolicy", "Fail")
+                for hook in profile_webhook(h)["webhooks"]}
+
+    original_policy = policies().get("nodeprofiles.brewlet.sh")
+    require(original_policy in ("Fail", "Ignore"), "private NodeProfile webhook policy is missing")
+    policy_change_attempted = False
+    scale_attempted = False
+    source = h.runtime_images[h.probe_language]["before"]
+    chart = getattr(h, "distribution_chart", ROOT / "kubernetes/charts/brewlet")
+
+    def upgrade(policy):
+        h.run(["helm", "--kubeconfig", h.kubeconfig, "--kube-context", h.context,
+               "upgrade", h.cluster, chart, "--namespace", h.control_namespace,
+               "--reuse-values", "--set", "admission.nodeProfileFailurePolicy=" + policy,
+               "--wait", "--timeout", "180s"], timeout=240)
+
+    def restart():
+        if not scale_attempted:
+            return
+        current = h.get("deployment", "brewlet-admission", h.control_namespace)
+        require(current["metadata"]["uid"] == deployment_uid,
+                "private admission deployment was replaced; refusing restoration")
+        h.kubectl("scale", "deployment/brewlet-admission", "-n", h.control_namespace,
+                  "--replicas=" + str(replicas))
+        h.kubectl("rollout", "status", "deployment/brewlet-admission", "-n", h.control_namespace,
+                  "--timeout=180s", timeout=200)
+        h.wait_inventory_admission(source)
+
+    def restore_policy():
+        if not policy_change_attempted:
+            return
+        upgrade(original_policy)
+        require(policies().get("nodeprofiles.brewlet.sh") == original_policy,
+                "private NodeProfile webhook policy was not restored")
+
+    def unavailable(response, hook):
+        text = response.stderr.lower()
+        require(response.returncode != 0 and f'failed calling webhook "{hook}"' in text
+                and "denied the request" not in text
+                and any(reason in text for reason in ("no endpoints available for service",
+                                                       "connect: connection refused",
+                                                       "i/o timeout", "context deadline exceeded")),
+                hook + " did not fail closed on admission unavailability: " + response.stderr)
+
+    with preserve_failures(h, (("admission-restart", restart), ("admission-policy-restore", restore_policy))):
+        policy_change_attempted = True
+        upgrade("Ignore")
+        current = policies()
+        require(current.get("nodeprofiles.brewlet.sh") == "Ignore"
+                and current.get("runtimeimages.brewlet.sh") == "Fail",
+                "NodeProfile fail-open setting weakened RuntimeImage admission")
+        scale_attempted = True
+        h.kubectl("scale", "deployment/brewlet-admission", "-n", h.control_namespace, "--replicas=0")
+
+        def no_endpoints():
+            endpoints = h.get("endpoints", "brewlet-admission", h.control_namespace, absent=True)
+            return not any(subset.get("addresses") for subset in (endpoints or {}).get("subsets", []))
+
+        h.wait("private admission service has no ready endpoints", no_endpoints, timeout=120)
+        runtime_id = IDS[h.probe_language]
+        runtime = h.get("runtimeimage", runtime_id)
+        generation = runtime.get("status", {}).get("generation")
+        require(type(generation) is int and generation > 0, "outage probe requires an allocated runtime generation")
+        probe = {"apiVersion": API, "kind": "RuntimeImage",
+                 "metadata": {"name": "admission-outage-" + h.run_id},
+                 "spec": {"source": {"image": source}, "user": {"uid": 65532, "gid": 65532}}}
+        unavailable(h.kubectl("create", "--dry-run=server", "-f", "-", input=json.dumps(probe), check=False),
+                    "runtimeimages.brewlet.sh")
+        patch = {"spec": {"revokedGenerations": [generation]}}
+        unavailable(h.kubectl("patch", "runtimeimage", runtime_id, "--type=merge", "-p", json.dumps(patch),
+                              "--dry-run=server", check=False), "runtimeimages.brewlet.sh")
+        unavailable(h.kubectl("delete", "runtimeimage", runtime_id, "--dry-run=server", check=False),
+                    "runtimeimages.brewlet.sh")
+        pod = h.pod("admission-outage-selected", h.probe_language)
+        unavailable(h.kubectl("create", "--dry-run=server", "-f", "-", input=json.dumps(pod), check=False),
+                    "pods.brewlet.sh")
+        ordinary = {"apiVersion": "v1", "kind": "Pod",
+                    "metadata": {"name": "admission-outage-ordinary", "namespace": h.namespace},
+                    "spec": {"containers": [{"name": "app", "image": h.app_images[h.probe_language]}]}}
+        h.kubectl("create", "--dry-run=server", "-f", "-", input=json.dumps(ordinary))
+        profile = h.profile_object()
+        profile["metadata"]["name"] += "-outage"
+        h.kubectl("create", "--dry-run=server", "-f", "-", input=json.dumps(profile))
+
+    h.record("API server fails closed for RuntimeImage and Brewlet Pod requests during admission outage",
+             {"nodeProfileFailurePolicy": "Ignore", "runtimeImageOperations": ["CREATE", "UPDATE", "DELETE"],
+              "ordinaryPodAndNodeProfile": "allowed"})
+
+
 def require_empty_nodes(h, name, uid, spec):
     pool = spec["nodePool"]
     require(pool.get("key") and pool.get("names"), "fixture cleanup must not select a catch-all pool")

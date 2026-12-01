@@ -32,7 +32,7 @@ retain Kubernetes semantics. No VM/interpreter flags are injected.
 Packaged `/app` is read-only and world-readable. It cannot contain secrets.
 Use Secret volumes or another scoped secret mechanism and explicit writable
 volumes for application data. Non-root UID/GID and no privilege escalation are
-mandatory, including on fail-open admission and exec paths.
+mandatory, including when admission is bypassed and on exec paths.
 
 ## Provisioning, fencing and rotation
 

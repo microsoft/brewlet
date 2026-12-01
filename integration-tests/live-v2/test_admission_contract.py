@@ -111,6 +111,88 @@ class AdmissionContractTests(unittest.TestCase):
         self.assertEqual(["9", "10"], versions)
 
 
+class AdmissionAvailabilityTests(unittest.TestCase):
+    def harness(self, *, allow_delete=False):
+        state = {"policy": "Fail", "upgrades": [], "scales": []}
+        deployment = {"metadata": {"uid": "admission-uid",
+                                   "annotations": {"meta.helm.sh/release-name": "private",
+                                                   "meta.helm.sh/release-namespace": "private-system"}},
+                      "spec": {"replicas": 1}}
+
+        def get(kind, *args, **kwargs):
+            if kind == "deployment":
+                return deployment
+            if kind == "endpoints":
+                return {"subsets": []}
+            if kind == "runtimeimage":
+                return {"status": {"generation": 2}}
+            if kind == "validatingwebhookconfigurations":
+                return {"items": [{
+                    "metadata": {"annotations": {"meta.helm.sh/release-name": "private",
+                                                  "meta.helm.sh/release-namespace": "private-system"},
+                                 "labels": {"app.kubernetes.io/managed-by": "Helm"}},
+                    "webhooks": [
+                        {"name": "nodeprofiles.brewlet.sh", "failurePolicy": state["policy"],
+                         "clientConfig": {"service": {"namespace": "private-system",
+                                                       "path": "/validate-nodeprofiles"}}},
+                        {"name": "runtimeimages.brewlet.sh", "failurePolicy": "Fail"}]}]}
+            self.fail("unexpected get: " + kind)
+
+        def run(command, **kwargs):
+            policy = next(arg.split("=", 1)[1] for arg in command
+                          if str(arg).startswith("admission.nodeProfileFailurePolicy="))
+            state["policy"] = policy
+            state["upgrades"].append(policy)
+
+        def kubectl(*args, **kwargs):
+            if args[0] == "scale":
+                state["scales"].append(args[-1])
+            if args[0] == "create":
+                obj = json.loads(kwargs["input"])
+                if obj["kind"] == "RuntimeImage":
+                    hook = "runtimeimages.brewlet.sh"
+                elif obj["kind"] == "Pod" and obj["spec"].get("runtimeClassName") == "brewlet":
+                    hook = "pods.brewlet.sh"
+                else:
+                    return SimpleNamespace(returncode=0, stderr="")
+            elif args[0] in ("patch", "delete"):
+                if args[0] == "delete" and allow_delete:
+                    return SimpleNamespace(returncode=0, stderr="")
+                hook = "runtimeimages.brewlet.sh"
+            else:
+                return SimpleNamespace(returncode=0, stderr="")
+            return SimpleNamespace(returncode=1, stderr=f'failed calling webhook "{hook}": '
+                                   'no endpoints available for service "brewlet-admission"')
+
+        h = SimpleNamespace(cluster="private", control_namespace="private-system", namespace="workloads",
+            kubeconfig="private-kubeconfig", context="private-context", probe_language="python", run_id=RUN,
+            runtime_images={"python": {"before": "registry.test/python@sha256:" + "a" * 64}},
+            app_images={"python": "registry.test/app:fixture"}, result={},
+            get=Mock(side_effect=get), run=Mock(side_effect=run), kubectl=Mock(side_effect=kubectl),
+            pod=Mock(return_value={"kind": "Pod", "spec": {"runtimeClassName": "brewlet"}}),
+            profile_object=Mock(return_value={"kind": "NodeProfile", "metadata": {"name": "profile"}}),
+            wait_inventory_admission=Mock(), record=Mock())
+        h.wait = lambda _, predicate, **kwargs: self.assertTrue(predicate())
+        return h, state
+
+    def test_outage_probe_restores_admission_and_original_policy(self):
+        h, state = self.harness()
+        a.availability(h)
+        self.assertEqual(["Ignore", "Fail"], state["upgrades"])
+        self.assertEqual(["--replicas=0", "--replicas=1"], state["scales"])
+        h.wait_inventory_admission.assert_called_once_with(h.runtime_images["python"]["before"])
+        h.record.assert_called_once()
+
+    def test_unexpectedly_allowed_deletion_fails_and_still_restores_admission(self):
+        h, state = self.harness(allow_delete=True)
+        with self.assertRaisesRegex(Failure, "runtimeimages.brewlet.sh did not fail closed"):
+            a.availability(h)
+        self.assertEqual(["Ignore", "Fail"], state["upgrades"])
+        self.assertEqual(["--replicas=0", "--replicas=1"], state["scales"])
+        h.wait_inventory_admission.assert_called_once()
+        h.record.assert_not_called()
+
+
 class EmptyFixtureDeletionTests(unittest.TestCase):
     def setUp(self):
         self.spec = {"nodePool": {"key": "fixture.test/pool", "names": ["absent"]},

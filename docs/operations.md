@@ -186,8 +186,9 @@ from profiles and delete its `RuntimeImage`.
 
 Deleting a `RuntimeImage` (directly or with `brewlet k8s runtime remove`) is
 likewise refused while any revision or Pod pins one of its generations, even
-with `--force`. Because the webhook fails closed, deletion also waits for
-admission to be available.
+with `--force`. The required `RuntimeImage` webhook fails closed: creates,
+updates (including revocations) and deletes wait for admission to be available,
+even when the `NodeProfile` webhook is configured to fail open.
 
 ## Observe actual bindings
 

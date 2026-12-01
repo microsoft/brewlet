@@ -89,9 +89,8 @@
     "admission": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "image", "nodeProfileFailurePolicy"],
+      "required": ["image", "nodeProfileFailurePolicy"],
       "properties": {
-        "enabled": {"type": "boolean"},
         "image": {"$ref": "#/definitions/image"},
         "nodeProfileFailurePolicy": {"enum": ["Fail", "Ignore"]}
       }

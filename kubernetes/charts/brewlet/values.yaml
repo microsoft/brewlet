@@ -23,7 +23,6 @@ provisioner:
 security:
   allowedSourceMirrorHosts: []
 admission:
-  enabled: true
   image: ghcr.io/microsoft/brewlet-admission:0.13.1
   nodeProfileFailurePolicy: Fail
 dashboard:

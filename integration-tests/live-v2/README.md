@@ -570,6 +570,11 @@ The default run fails on any missing protocol, reason, transition or evidence:
   exact same application image digest.
 * A server-side dry-run create of a standalone Pod carrying a user-supplied
   pin is admitted with that pin replaced by the latest approved generation.
+* With the private admission Deployment unavailable and the NodeProfile webhook
+  configured to fail open, server-side dry runs verify that `RuntimeImage`
+  creates, generation-revocation updates and deletes, and Brewlet Pod creates
+  fail closed. An ordinary Pod and a NodeProfile dry run remain admissible;
+  admission and the original NodeProfile failure policy are restored afterward.
 * With mutation bypassed **only for the invocation workload namespace**,
   already-bound non-root pods reach the real shim and must fail on missing,
   malformed, wrong-epoch and future-generation pins with exact reason codes.
@@ -578,9 +583,10 @@ The default run fails on any missing protocol, reason, transition or evidence:
 * The immutable-filesystem companion proves actual EROFS on runtime-provided,
   mode-1777 `/tmp` and packaged `/app`, with writable explicit application
   storage in both the initial process and Exec. Admission must default a
-  read-only root and reject writable roots and runtime overlays. With the
-  invocation's admission Deployment stopped, already-bound Pods must be
-  rejected independently by the shim. Admission is restored before cleanup.
+  read-only root and reject writable roots and runtime overlays. With mutation
+  bypassed only for the invocation workload namespace, already-bound Pods
+  carrying an explicit valid generation pin must be rejected independently by
+  the shim. The webhook configuration is restored before cleanup.
 * The accounting container also has an enforced read-only root. It writes first
   16 MiB, then a total of 80 MiB into an explicit disk-backed `emptyDir` beneath
   `/app`. Actual CRI ContainerStats measure its root separately; kubelet
