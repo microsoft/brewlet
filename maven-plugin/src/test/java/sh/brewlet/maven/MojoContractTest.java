@@ -2,9 +2,11 @@ package sh.brewlet.maven;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.jar.JarOutputStream;
@@ -13,6 +15,7 @@ import org.apache.maven.artifact.DefaultArtifact;
 import org.apache.maven.artifact.handler.DefaultArtifactHandler;
 import org.apache.maven.model.Build;
 import org.apache.maven.plugin.MojoExecutionException;
+import org.apache.maven.plugin.logging.SystemStreamLog;
 import org.apache.maven.project.DefaultProjectBuildingRequest;
 import org.apache.maven.project.MavenProject;
 import org.junit.jupiter.api.Test;
@@ -20,6 +23,14 @@ import org.junit.jupiter.api.io.TempDir;
 
 class MojoContractTest {
     @TempDir Path temp;
+
+    private static class RecordingLog extends SystemStreamLog {
+        final List<String> messages = new ArrayList<>();
+
+        @Override public void info(CharSequence message) {
+            messages.add(message.toString());
+        }
+    }
 
     private static void set(Object target, String name, Object value) throws Exception {
         Class<?> type = target.getClass();
@@ -69,6 +80,40 @@ class MojoContractTest {
 
     private static String quote(Path path) {
         return "'" + path.toString().replace("'", "'\\''") + "'";
+    }
+
+    @Test void verboseLogsCommandsForBothGoalsWithoutChangingArguments() throws Exception {
+        MavenProject project = project();
+        for (AbstractJavaMojo mojo : List.of(new BuildMojo(), new PushMojo())) {
+            initialize(mojo, project);
+            RecordingLog log = new RecordingLog();
+            mojo.setLog(log);
+            List<String> arguments = List.of("build", "an argument", "it's literal", "", "$(pwd)");
+            List<String> command = new ArrayList<>(List.of(mojo.executable));
+            command.addAll(arguments);
+            Files.deleteIfExists(temp.resolve("argv"));
+            mojo.run(command);
+            assertTrue(log.messages.isEmpty(), "commands are not logged by default");
+            assertEquals(arguments, Files.readAllLines(temp.resolve("argv")));
+
+            mojo.verbose = true;
+            Files.delete(temp.resolve("argv"));
+            mojo.run(command);
+            assertEquals(List.of("Executing: " + quote(Path.of(mojo.executable))
+                    + " build 'an argument' 'it'\\''s literal' '' '$(pwd)'"), log.messages);
+            assertEquals(arguments, Files.readAllLines(temp.resolve("argv")));
+        }
+    }
+
+    @Test void verboseLogsCommandEvenWhenTheExecutableCannotStart() throws Exception {
+        PushMojo mojo = new PushMojo();
+        mojo.project = project();
+        mojo.verbose = true;
+        RecordingLog log = new RecordingLog();
+        mojo.setLog(log);
+        String missing = temp.resolve("missing-cli").toString();
+        assertThrows(IOException.class, () -> mojo.run(List.of(missing, "push")));
+        assertEquals(List.of("Executing: " + missing + " push"), log.messages);
     }
 
     @Test void conformanceEvaluatesFixturesInJavaWithoutCliAndPreservesNormalizedResults() throws Exception {

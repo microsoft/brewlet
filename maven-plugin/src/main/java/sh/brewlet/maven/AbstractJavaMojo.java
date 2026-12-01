@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.Collectors;
 import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugins.annotations.Parameter;
@@ -16,6 +17,10 @@ abstract class AbstractJavaMojo extends AbstractMojo {
 
     @Parameter(property = "brewlet.executable", defaultValue = "brewlet")
     protected String executable;
+
+    /** Log external commands before executing them. */
+    @Parameter(property = "brewlet.verbose", defaultValue = "false")
+    protected boolean verbose;
 
     @Parameter(property = "brewlet.image", required = true)
     protected String image;
@@ -40,6 +45,12 @@ abstract class AbstractJavaMojo extends AbstractMojo {
     }
 
     protected void run(List<String> command) throws IOException, MojoExecutionException {
+        if (verbose) {
+            getLog().info("Executing: " + command.stream()
+                    .map(argument -> argument.matches("[A-Za-z0-9_@%+=:,./-]+")
+                            ? argument : "'" + argument.replace("'", "'\\''") + "'")
+                    .collect(Collectors.joining(" ")));
+        }
         Process process = new ProcessBuilder(command).directory(project.getBasedir()).inheritIO().start();
         await(process);
     }
