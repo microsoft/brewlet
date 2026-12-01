@@ -91,17 +91,21 @@ def runc_lifecycle(h, survivor):
     h.record("actual delegated Exec preserves output and exact nonzero exit code",
              {"exitCode": response.returncode}, ["RUN-09"])
     name = "runc-signal"
-    pod = h.pod(name, "python")
+    command = ["/bin/sh"]
+    args = ["-ec", "trap 'exit 42' TERM; printf 'runc-signal-ready\\n'; "
+            "while :; do sleep 1; done"]
+    expected_logs = ("brewlet-runtime-entrypoint argv="
+                     + json.dumps(command + args, separators=(",", ":"))
+                     + "\nrunc-signal-ready\n")
+    pod = h.pod(name, "python", command=command, args=args)
     pod["spec"]["restartPolicy"] = "Never"
     container = pod["spec"]["containers"][0]
     container.pop("readinessProbe")
-    container["args"] = ["/bin/sh", "-ec", "trap 'exit 42' TERM; printf 'runc-signal-ready\\n'; "
-                         "while :; do sleep 1; done"]
     h.apply(pod)
     running = h.wait("dedicated delegated signal task starts", lambda: h.ready(name))
     lease = h.lease(running)
     h.wait("owned initial process installs its signal handler", lambda:
-           h.kubectl("-n", h.namespace, "logs", name, "-c", "app").stdout == "runc-signal-ready\n")
+           h.kubectl("-n", h.namespace, "logs", name, "-c", "app").stdout == expected_logs)
     h.node_exec("ctr", "-n", "k8s.io", "tasks", "kill", "--signal", "SIGTERM", lease["taskID"])
 
     def exited():
@@ -114,7 +118,7 @@ def runc_lifecycle(h, survivor):
 
     terminal = h.wait("delegated SIGTERM reaches the initial process with exact exit status", exited)
     require(terminal["exitCode"] == 42, "delegated signal/initial exit code changed")
-    require(h.kubectl("-n", h.namespace, "logs", name, "-c", "app").stdout == "runc-signal-ready\n",
+    require(h.kubectl("-n", h.namespace, "logs", name, "-c", "app").stdout == expected_logs,
             "initial process logs changed after signal/exit")
     h.record("actual delegated initial process receives SIGTERM and preserves logs and exit code",
              {"taskID": lease["taskID"], "exitCode": terminal["exitCode"]}, ["RUN-09"])
