@@ -190,6 +190,24 @@ with `--force`. The required `RuntimeImage` webhook fails closed: creates,
 updates (including revocations) and deletes wait for admission to be available,
 even when the `NodeProfile` webhook is configured to fail open.
 
+### Admission webhook outage
+
+An admission outage means the Kubernetes API server cannot call Brewlet's
+admission service, for example because it has no ready endpoints or its TLS
+certificate is invalid. With the installed fail-closed webhooks, new Brewlet
+Pods cannot be admitted; existing running containers are not stopped by the
+outage. `RuntimeImage` creates, updates and deletes also fail, including
+revocations, closing admission and operator writes to finalizers and the
+allocation journal. Status updates use a separate subresource and are not
+blocked by the `RuntimeImage` webhook itself.
+
+After the service recovers, controllers may retry Pod creation immediately;
+applying a pending revocation or closure is not atomic with recovery. Take
+separate workload-level precautions if those retries must not occur before
+the runtime is safe. Closing admission does not stop existing workloads from
+using their valid pins, and revocation still requires removing references to
+the generation as described above.
+
 ## Observe actual bindings
 
 Use Kubernetes resources, runtime status and node metrics:
