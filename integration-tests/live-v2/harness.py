@@ -1236,6 +1236,17 @@ class Harness:
     def current(self, language):
         return json.loads(self.node_exec("cat", STORE + "/" + IDS[language] + "/current/metadata.json").stdout)
 
+    def runtime_image_pin(self, language):
+        inventory = self.get("runtimeimage", IDS[language])
+        metadata = inventory.get("metadata", {})
+        status = inventory.get("status", {})
+        generation = status.get("generation")
+        digest = status.get("digest")
+        require(metadata.get("uid") and isinstance(generation, int) and generation > 0 and digest,
+                "RuntimeImage has no approved generation to pin")
+        return {"id": IDS[language], "inventoryUID": metadata["uid"],
+                "generation": generation, "digest": digest}
+
     def lease(self, obj, container="app"):
         require_owned(obj, self.run_id)
         statuses = [status for key in ("containerStatuses", "initContainerStatuses",
@@ -1790,7 +1801,8 @@ class Harness:
                     == self.initial[language]["lease"], "fencing disrupted a running lease")
         self.bypass_admission()
         try:
-            self.apply(self.pod("revoked-bound", "python", bound=True))
+            revoked_pin = self.runtime_image_pin("python")
+            self.apply(self.pod("revoked-bound", "python", pin=revoked_pin, bound=True))
             self.no_start("revoked-bound", "RuntimeImageRevoked", timeout=180)
         finally:
             self.restore_admission()

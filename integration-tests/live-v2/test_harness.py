@@ -916,6 +916,21 @@ class ContractTests(ProjectWork):
         self.assertEqual(json.loads(pod["metadata"]["annotations"][
             "runtime-generation.brewlet.sh/" + h.IDS["python"]]), pin)
 
+    def test_runtime_image_pin_uses_current_inventory_epoch_and_generation(self):
+        instance = self.harness()
+        inventory = {"metadata": {"uid": "current-epoch"},
+                     "status": {"generation": 8, "digest": "sha256:" + "a" * 64}}
+        instance.get = mock.Mock(return_value=inventory)
+
+        pin = instance.runtime_image_pin("python")
+        pod = instance.pod("revoked", "python", pin=pin, bound=True)
+
+        self.assertEqual(pin, {"id": h.IDS["python"], "inventoryUID": "current-epoch",
+                               "generation": 8, "digest": "sha256:" + "a" * 64})
+        self.assertEqual(json.loads(pod["metadata"]["annotations"][
+            "runtime-generation.brewlet.sh/" + h.IDS["python"]]), pin)
+        instance.get.assert_called_once_with("runtimeimage", h.IDS["python"])
+
     def test_profile_has_explicit_controlplane_pool_and_exact_toleration(self):
         profile = self.harness().profile_object()
         self.assertTrue(profile["spec"]["nodePool"]["includeControlPlane"])
@@ -1174,8 +1189,10 @@ class CallbackOrderTests(ProjectWork):
                 instance = self.harness(scenario="pr", **kwargs)
                 key = "brewlet.sh/runtime." + h.IDS["python"]
                 pin_key = "runtime-generation.brewlet.sh/" + h.IDS["python"]
-                ri = {"metadata": {"deletionTimestamp": "now", "finalizers": ["x"]},
-                      "status": {"conditions": [], "reason": "blocked"}}
+                ri = {"metadata": {"uid": "runtime-uid", "deletionTimestamp": "now",
+                                   "finalizers": ["x"]},
+                      "status": {"generation": 2, "digest": "sha256:" + "a" * 64,
+                                 "conditions": [], "reason": "blocked"}}
                 pinned_pod = {"metadata": {"name": "python-old", "namespace": instance.namespace,
                                            "uid": "pod-uid",
                                            "labels": {h.OWNER: instance.run_id},
@@ -1221,6 +1238,11 @@ class CallbackOrderTests(ProjectWork):
                 instance.record = mock.Mock()
                 with mock.patch.object(h.time, "sleep"):
                     instance.pinned_revocation()
+                instance.pod.assert_any_call(
+                    "revoked-bound", "python",
+                    pin={"id": h.IDS["python"], "inventoryUID": "runtime-uid",
+                         "generation": 2, "digest": "sha256:" + "a" * 64},
+                    bound=True)
                 self.assertEqual([call.args[0] for call in instance.delete.call_args_list],
                                  ["pod", "runtimeimage"])
                 dry_run = instance.kubectl.call_args_list[0]
