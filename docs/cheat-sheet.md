@@ -274,7 +274,7 @@ environment-specific instructions.
 These are Brewlet CLI commands. They use the current kube context by default;
 `--kubeconfig` and `--context` can select a different configuration.
 
-[![After a runtime source rotates from digest A to B, running tasks keep generation A until replaced; new tasks use B after it is installed. The app artifact and its dependencies stay unchanged.](assets/cheat-sheet/runtime-rotation.svg)](assets/cheat-sheet/runtime-rotation.svg)
+[![After a runtime source rotates from digest A to B, existing workload revisions keep generation A, including for replacement and scale-out Pods; new revisions pin generation B after it is approved. The app artifact and its dependencies stay unchanged.](assets/cheat-sheet/runtime-rotation.svg)](assets/cheat-sheet/runtime-rotation.svg)
 
 ```sh
 # Inspect approved runtimes and their current state
@@ -326,8 +326,9 @@ for range queries, ownership joins and retention limits.
 `add` resolves a tag to a digest. Prefer digest-pinned inputs in reviewed
 configuration. Mutations support `--dry-run`; `rotate` and impactful forced
 removal require `--yes` when applied. The examples preview changes only; review
-the impact before applying a mutation. Rotation changes the generation used by
-new tasks; it does not hot-patch running processes. Follow the
+the impact before applying a mutation. Rotation changes the generation pinned
+by new workload revisions; Pods of existing revisions keep their pin, and
+running processes are not hot-patched. Follow the
 [rotation and cleanup guide](operations.md) for rollout, revocation, and safe
 removal behavior.
 

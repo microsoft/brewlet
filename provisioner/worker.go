@@ -90,7 +90,58 @@ func (w *Worker) runtime(ctx context.Context, id string) (*api.RuntimeImage, err
 	return r, nil
 }
 func authorization(r *api.RuntimeImage, a control.Authority, entry api.RuntimeEntry, state string) node.Authorization {
-	return node.Authorization{ID: r.Name, InventoryUID: string(r.UID), Generation: r.Status.Generation, Digest: r.Status.Digest, ProfileUID: string(a.ProfileUID), ProfileGeneration: a.Generation, ExpiresAt: time.Now().Add(5 * time.Minute).UTC(), Install: entry.Install, State: state}
+	auth := node.Authorization{ID: r.Name, InventoryUID: string(r.UID), Generation: r.Status.Generation, Digest: r.Status.Digest, ProfileUID: string(a.ProfileUID), ProfileGeneration: a.Generation, ExpiresAt: time.Now().Add(5 * time.Minute).UTC(), Install: entry.Install, State: state}
+	// Retained generations stay startable for revisions pinned to them;
+	// revocations are carried forward so a node never substitutes them.
+	for _, g := range r.Status.History {
+		switch {
+		case r.GenerationRevoked(g.Generation):
+			auth.RevokedGenerations = append(auth.RevokedGenerations, g.Generation)
+		case g.Generation != r.Status.Generation:
+			auth.Generations = append(auth.Generations, node.AuthorizedGeneration{Generation: g.Generation, Digest: g.Digest})
+		}
+	}
+	for _, g := range r.Spec.RevokedGenerations {
+		if !slices.Contains(auth.RevokedGenerations, g) {
+			auth.RevokedGenerations = append(auth.RevokedGenerations, g)
+		}
+	}
+	slices.Sort(auth.RevokedGenerations)
+	return auth
+}
+
+// revokedTargetState keeps a runtime whose target is revoked schedulable for
+// revisions pinned to a retained, unrevoked generation, in either install mode.
+func revokedTargetState(auth node.Authorization) string {
+	for _, generation := range auth.Generations {
+		if !auth.GenerationRevoked(generation.Generation) {
+			return "available"
+		}
+	}
+	return "failed"
+}
+
+// targetRequested reports a pending install of the approved target, either
+// unpinned or pinned to the target generation.
+func targetRequested(requests []node.Request, id string, target int64) bool {
+	return slices.ContainsFunc(requests, func(q node.Request) bool {
+		return q.ID == id && (q.Generation == 0 || q.Generation == target)
+	})
+}
+
+// historicalRuntime returns r rewritten to an approved, retained generation
+// so the installer stages that generation's immutable source.
+func historicalRuntime(r *api.RuntimeImage, generation int64) (*api.RuntimeImage, bool) {
+	g, ok := r.GenerationRecord(generation)
+	if !ok || generation == r.Status.Generation || r.GenerationRevoked(generation) || g.SourceImage == "" {
+		return nil, false
+	}
+	h := r.DeepCopy()
+	h.Spec.Source.Image = g.SourceImage
+	h.Status.Generation = g.Generation
+	h.Status.Digest = g.Digest
+	h.Status.SourceImage = g.SourceImage
+	return h, true
 }
 
 func (w *Worker) withholdBaseline(ctx context.Context) error {
@@ -185,6 +236,7 @@ func (w *Worker) Reconcile(ctx context.Context) error {
 		}
 	}
 	var failures []error
+	revokedTargetFailures := 0
 	for _, entry := range s.Spec.RuntimeImages {
 		if entry.Install == "" {
 			entry.Install = "Eager"
@@ -285,7 +337,7 @@ func (w *Worker) Reconcile(ctx context.Context) error {
 		} else if !os.IsNotExist(err) {
 			return err
 		}
-		if installed && !recovery.ids[entry.ID] && entry.Install == "OnDemand" && entry.IdleTTL != "" && !slices.Contains(requests, entry.ID) && w.Evidence != nil {
+		if installed && !recovery.ids[entry.ID] && entry.Install == "OnDemand" && entry.IdleTTL != "" && !slices.ContainsFunc(requests, func(q node.Request) bool { return q.ID == entry.ID }) && w.Evidence != nil {
 			if _, err := w.check(ctx); err != nil {
 				return err
 			}
@@ -317,7 +369,7 @@ func (w *Worker) Reconcile(ctx context.Context) error {
 				installed = false
 			}
 		}
-		needed := entry.Install == "Eager" || installed || slices.Contains(requests, entry.ID) || recovery.installed[entry.ID]
+		needed := entry.Install == "Eager" || installed || targetRequested(requests, entry.ID, r.Status.Generation) || recovery.installed[entry.ID]
 		if needed {
 			state = "installing"
 		}
@@ -327,6 +379,27 @@ func (w *Worker) Reconcile(ctx context.Context) error {
 		auth := authorization(r, w.Authority, entry, state)
 		if err := w.Store.WriteAuthorization(ctx, auth); err != nil {
 			return err
+		}
+		if err := w.installHistorical(ctx, r, entry, requests); err != nil {
+			failures = append(failures, err)
+		}
+		if r.GenerationRevoked(r.Status.Generation) {
+			// A revoked target fences only this ID; the node-wide baseline
+			// stays published for every other runtime (§7.1).
+			state := revokedTargetState(auth)
+			auth.State = state
+			if err := w.Store.WriteAuthorization(ctx, auth); err != nil {
+				return err
+			}
+			inventory[entry.ID] = api.NodeRuntime{Install: entry.Install, State: state, InventoryUID: r.UID, Generation: r.Status.Generation, Digest: r.Status.Digest}
+			detail := fmt.Sprintf("%s target generation %d is permanently revoked", entry.ID, r.Status.Generation)
+			if state == "failed" {
+				failures = append(failures, &node.Error{Reason: "RuntimeImageRevoked", Detail: detail})
+				revokedTargetFailures++
+			} else {
+				log.Printf("RuntimeImageRevoked: %s; retained generations stay startable for pinned revisions", detail)
+			}
+			continue
 		}
 		if needed {
 			m, _, currentErr := w.Store.Current(ctx, entry.ID)
@@ -356,7 +429,7 @@ func (w *Worker) Reconcile(ctx context.Context) error {
 				}
 				installStart := time.Now()
 				log.Printf("runtime-install-stage-start id=%s generation=%d digest=%s", r.Name, r.Status.Generation, r.Status.Digest)
-				stage, m, err := w.stage(ctx, r)
+				stage, m, err := w.stage(ctx, r, false)
 				if err != nil {
 					log.Printf("runtime-install-stage-failed id=%s generation=%d digest=%s duration=%s: %v",
 						r.Name, r.Status.Generation, r.Status.Digest, time.Since(installStart).Round(time.Millisecond), err)
@@ -425,8 +498,10 @@ func (w *Worker) Reconcile(ctx context.Context) error {
 			if err := w.Store.WriteAuthorization(ctx, auth); err != nil {
 				return err
 			}
-			if err := w.Store.RemoveRequest(entry.ID); err != nil {
-				return err
+			for _, g := range []int64{0, r.Status.Generation} {
+				if err := w.Store.RemoveGenerationRequest(entry.ID, g); err != nil {
+					return err
+				}
 			}
 			local := api.NodeRuntime{Install: entry.Install, State: state, Installed: true, InventoryUID: r.UID, Generation: r.Status.Generation, Digest: r.Status.Digest}
 			if executionMetadataKnown {
@@ -439,8 +514,8 @@ func (w *Worker) Reconcile(ctx context.Context) error {
 		}
 		inventory[entry.ID] = api.NodeRuntime{Install: entry.Install, State: state, Installed: state == "ready", InventoryUID: r.UID, Generation: r.Status.Generation, Digest: r.Status.Digest}
 	}
-	for _, id := range requests {
-		if !offered[id] {
+	for _, q := range requests {
+		if id := q.ID; !offered[id] {
 			if _, err := w.check(ctx); err != nil {
 				return err
 			}
@@ -452,6 +527,13 @@ func (w *Worker) Reconcile(ctx context.Context) error {
 		}
 	}
 	if len(failures) > 0 {
+		// A revoked target fences only its own ID (§7.1): when it is the only
+		// failure, every other runtime and the node-wide baseline are published.
+		if revokedTargetFailures == len(failures) {
+			if err := w.publish(ctx, inventory); err != nil {
+				failures = append(failures, err)
+			}
+		}
 		return errors.Join(failures...)
 	}
 	if err := w.publish(ctx, inventory); err != nil {

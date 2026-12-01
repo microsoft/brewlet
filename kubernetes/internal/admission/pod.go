@@ -16,7 +16,9 @@ import (
 )
 
 type PodMutator struct {
-	Reader             client.Reader
+	Reader client.Reader
+	// Writer persists runtime generation pins on workload revisions.
+	Writer             client.Writer
 	AllowedMirrorHosts []string
 }
 
@@ -59,15 +61,6 @@ func (m *PodMutator) Mutate(ctx context.Context, p *corev1.Pod) ([]string, error
 		}
 		if !policy.Approved(r) {
 			return nil, fmt.Errorf("UnknownRuntimeImage: inventory is not approved for its current source")
-		}
-		if raw, ok := p.Annotations[workload.RuntimeGenerationAnnotation(id)]; ok {
-			b, err := node.ParseBarrier(raw, id)
-			if err != nil || b == nil {
-				return nil, fmt.Errorf("InvalidRuntimeGeneration")
-			}
-			if b.InventoryUID != string(r.UID) {
-				return nil, fmt.Errorf("RuntimeImageEpochMismatch")
-			}
 		}
 		runtimes[id] = r
 	}

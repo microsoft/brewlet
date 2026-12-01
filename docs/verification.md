@@ -21,6 +21,14 @@ arm64 runners. The real-node end-to-end suite covers:
   cleanup.
 - WebAssembly with Wasmtime and Spin.
 
+The PR E2E's revoked-start probe covers **runtime-ID-level revocation** during
+RuntimeImage deletion: after admission is bypassed, a bound Pod with an
+explicit generation pin must fail to start with `RuntimeImageRevoked`. It
+does not exercise **generation-specific revocation** through
+`spec.revokedGenerations`. Go component tests separately cover rejection of a
+revoked revision pin in admission and node-side resolution of a revoked
+generation; those tests are not real-node end-to-end evidence.
+
 Python is the only native-language qualification fixture. The Java (with the
 Maven producer), Node.js, .NET and PHP example fixtures each run the real-node
 runtime contract and a runtime rotation weekly against `main` in the
@@ -54,10 +62,12 @@ runtime to be installed and validated. `RuntimeImageInstallFailed` means the
 installation failed. Neither lets workload code run before the runtime is
 published.
 
-`RuntimeImageRevoked`, `RuntimeImageAuthorizationExpired`,
+`RuntimeImageClosed`, `RuntimeImageRevoked`, `RuntimeImageAuthorizationExpired`,
 `RuntimeImageEpochMismatch` and `RuntimeImageUpdating` are deliberate
-fail-closed checks. Restore valid approval or provisioning, or let the workload
-owner perform a normal rollout. Do not bypass the check.
+fail-closed checks. For `RuntimeImageClosed`, use an already-pinned workload
+revision or ask the platform team to reopen the runtime. For the others, restore
+valid approval or provisioning, or let the workload owner perform a normal
+rollout. Do not bypass the check.
 
 `RuntimePATHRequired` means a relative executable was requested and the runtime
 has no approved PATH. Use the runtime's absolute executable path in the
@@ -90,6 +100,20 @@ the tagged commit before publishing. Strict promotion qualification
 [acceptance README](https://github.com/microsoft/brewlet/blob/main/acceptance/README.md).
 
 ## Contributors: local checks
+
+The revision-pin policy has API-server CEL evaluation tests in the Go suite.
+To exercise the installed policy on a dedicated Kubernetes cluster, including
+service-account impersonation, immutable pins, owner rebinding and Deployment
+rollback annotation stripping, run:
+
+```sh
+python3 integration-tests/pin_policy.py \
+  --kubeconfig /path/to/isolated-kubeconfig --admission-namespace brewlet
+```
+
+This requires Brewlet admission installed from the checkout and permission to
+impersonate its service account. It creates and removes an invocation-owned
+namespace; it verifies API enforcement, not node execution.
 
 Set up a development checkout as described in
 [CONTRIBUTING.md](../CONTRIBUTING.md), then run:

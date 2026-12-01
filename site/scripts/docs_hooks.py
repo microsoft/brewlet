@@ -12,6 +12,10 @@ EDIT = "https://github.com/microsoft/brewlet/edit/main/"
 ROOT = Path(__file__).resolve().parents[2]
 SPECIFICATION = ROOT / "specs/SPECIFICATION.md"
 SPECIFICATION_PAGE = "specification.md"
+DIAGRAM_ASSETS = {
+    "mermaid.min.js": ROOT / "site/notices/node_modules/mermaid/dist/mermaid.min.js",
+    "svg-pan-zoom.min.js": ROOT / "site/notices/node_modules/svg-pan-zoom/dist/svg-pan-zoom.min.js",
+}
 LINK = re.compile(r"(?s)(```.*?```|`[^`\n]+`)|\[([^\]]+)\]\(([^)]+)\)")
 
 
@@ -29,6 +33,10 @@ def on_config(config):
 
 def on_files(files, config):
     files.append(File.generated(config, SPECIFICATION_PAGE, abs_src_path=str(SPECIFICATION)))
+    for name, source in DIAGRAM_ASSETS.items():
+        if not source.is_file():
+            raise FileNotFoundError(f"{name} is missing; run npm ci --ignore-scripts --prefix site/notices")
+        files.append(File.generated(config, f"javascripts/{name}", abs_src_path=str(source)))
     return files
 
 

@@ -67,13 +67,13 @@ func validateEffectiveConfig(data []byte) error {
 	}
 	handler := configAt(config, "plugins", plugin, "containerd", "runtimes", "brewlet")
 	allow, _ := handler["pod_annotations"].([]any)
-	selection, barrier := false, false
+	selection, pin := false, false
 	for _, raw := range allow {
 		annotation, _ := raw.(string)
 		selection = selection || annotation == "runtime-image.brewlet.sh/*"
-		barrier = barrier || annotation == "runtime-generation.brewlet.sh/*"
+		pin = pin || annotation == "runtime-generation.brewlet.sh/*"
 	}
-	if handler["runtime_type"] != "io.containerd.brewlet.v2" || !selection || !barrier {
+	if handler["runtime_type"] != "io.containerd.brewlet.v2" || !selection || !pin {
 		return fmt.Errorf("brewlet handler or required pod_annotations forwarding missing")
 	}
 	return nil
@@ -130,12 +130,12 @@ func validateLiveConfig(data []byte) error {
 	if !ok || handler.Type != "io.containerd.brewlet.v2" {
 		return fmt.Errorf("running CRI brewlet handler missing")
 	}
-	selection, barrier := false, false
+	selection, pin := false, false
 	for _, annotation := range handler.Annotations {
 		selection = selection || annotation == "runtime-image.brewlet.sh/*"
-		barrier = barrier || annotation == "runtime-generation.brewlet.sh/*"
+		pin = pin || annotation == "runtime-generation.brewlet.sh/*"
 	}
-	if !selection || !barrier {
+	if !selection || !pin {
 		return fmt.Errorf("running CRI required annotation forwarding missing")
 	}
 	return nil

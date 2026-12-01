@@ -241,6 +241,8 @@ class ProtectedIdentityProbeTests(unittest.TestCase):
         h = SimpleNamespace(work=work, run_id="0123456789ab", arch=architecture,
             languages=("python",), probe_language="python", namespace="owned",
             app_images={"python": image}, run=Mock(side_effect=build), node_exec=Mock(side_effect=node_exec),
+            current=lambda _: {"inventoryUID": "runtime-epoch", "generation": 2,
+                               "sourceDigest": image.split("@")[1]},
             get=get, lease=lambda pod: {"taskID": ("1" if pod["metadata"]["uid"] == "old" else "2") * 64},
             record=Mock(), bypass_admission=Mock(), restore_admission=Mock(),
             pod=Mock(return_value={"metadata": {"annotations": {}}}), apply=Mock(),
@@ -260,6 +262,11 @@ class ProtectedIdentityProbeTests(unittest.TestCase):
                 self.assertEqual(("rm", "--", target), events[-1])
                 self.assertEqual(2, sum(call[0] == "sha256sum" for call in events))
                 self.assertEqual(2, h.record.call_count)
+                h.pod.assert_called_once_with(
+                    "forged-artifact-hints", "python",
+                    pin={"id": r.IDS["python"], "inventoryUID": "runtime-epoch",
+                         "generation": 2, "digest": "sha256:" + "a" * 64},
+                    bound=True)
                 h.restore_admission.assert_called_once_with()
                 h.assert_report.assert_called_once()
 

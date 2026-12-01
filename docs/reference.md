@@ -44,14 +44,18 @@ Explicit OCI platforms are producer assertions; they do not schedule Pods.
 | Annotation | Location | Meaning |
 | --- | --- | --- |
 | `runtime-image.brewlet.sh/<container-name>` | Pod metadata | Optional explicit approved runtime ID for that container; absent means ordinary OCI. |
-| `runtime-generation.brewlet.sh/<id>` | Pod/template metadata | JSON `{id,inventoryUID,generation}` minimum-generation barrier for the selected runtime ID. |
+| `runtime-generation.brewlet.sh/<id>` | Pod and workload revision metadata (admission-owned) | JSON `{id,inventoryUID,generation,digest}` exact generation pin for the selected runtime ID. Written only by admission; user values are discarded and changes are denied. |
+| `runtime-rollout.brewlet.sh/<id>` | Pod template metadata (operator-owned) | JSON `{id,inventoryUID,generation}` rollout trigger written by rotation restarts; it creates a new revision but does not select a generation itself. |
 | `brewlet.sh/restart-on-rotation` | Native workload controller metadata | Opt-in `"true"` when restart coordination is enabled cluster-wide. |
 
 Selections are immutable after a container is declared. A future managed
 ephemeral name may be reserved before adding it through the ephemeral-container
-subresource. The barrier's generation is a positive integer and its epoch must match.
-Duplicate/escaped duplicate JSON members are rejected; do not construct a
-barrier from a mutable tag or a Kubernetes metadata generation.
+subresource. Every Pod of a ReplicaSet, ControllerRevision or Job reuses the pin
+admission recorded on that revision; standalone Pods pin the current allocated
+generation when it is not revoked.
+A pin's epoch must match, its generation must be retained in
+`status.history` and not revoked, and its digest must match the approved
+generation. Duplicate/escaped duplicate JSON members are rejected.
 
 Node capability labels and the startup fence are described in
 [provider configuration](providers.md). Owner claims, runtime-binding
@@ -71,8 +75,10 @@ application inputs to patch.
 | `ReadOnlyRootRequired` | A writable container root was requested or reached the shim. |
 | `RuntimeMountNotAllowed` | Mount/device destination is unapproved, aliases runtime paths or overlaps another workload mount. |
 | `InvalidRuntimeMountPolicy` | Invalid platform data/configuration mount declarations. |
-| `RuntimeImageRevoked`, `RuntimeImageAuthorizationExpired` | New-start authority unavailable. |
-| `RuntimeImageEpochMismatch`, `RuntimeImageUpdating`, `InvalidRuntimeGeneration` | Stale/invalid identity or generation boundary. |
+| `RuntimeImageClosed` | The runtime is closed to new workloads; use an already-pinned workload revision or ask the platform team to reopen it. |
+| `RuntimeImageRevoked`, `RuntimeImageAuthorizationExpired` | New-start authority unavailable, or the pinned generation was revoked. |
+| `RuntimeImageEpochMismatch`, `RuntimeImageUpdating`, `InvalidRuntimeGeneration` | Stale/invalid identity or generation pin. |
+| `RuntimeGenerationUnavailable`, `RuntimeGenerationPinMissing` | The pinned generation is no longer retained or authorized, or a selected runtime has no admission pin. |
 | `ExecStateUnavailable` | Protected initial state is missing or unusable. |
 
 Observe stable reasons separately from free-form details. Actual source,

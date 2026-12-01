@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 
+	api "github.com/microsoft/brewlet/kubernetes/api/v1alpha1"
 	"github.com/microsoft/brewlet/pkg/workload"
 	corev1 "k8s.io/api/core/v1"
 	webhook "sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -58,10 +59,20 @@ func (h *PodHandler) ephemeralUpdate(ctx context.Context, req webhook.Request, p
 			}
 		}
 		w, err := h.Mutator.Mutate(ctx, candidate)
+		if err == nil {
+			var runtimes map[string]*api.RuntimeImage
+			if runtimes, err = h.Mutator.pinRuntimes(ctx, candidate); err == nil {
+				for _, r := range runtimes {
+					if err = ephemeralPin(old, r); err != nil {
+						break
+					}
+				}
+			}
+		}
 		if err != nil {
 			var outage *InventoryUnavailable
 			if errors.As(err, &outage) {
-				return webhook.Allowed("inventory outage; shim independently enforces new executable authorization").WithWarnings(outage.Error() + "; ephemeral defaults were not applied")
+				return webhook.Errored(http.StatusServiceUnavailable, outage)
 			}
 			return webhook.Denied(err.Error())
 		}

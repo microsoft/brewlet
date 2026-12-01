@@ -32,7 +32,7 @@ def meta(name, uid, namespace=None):
 
 def image():
     return {"apiVersion": ce.API, "kind": "RuntimeImage", "metadata": meta(RID, EPOCH),
-            "status": {"generation": 2, "rotationCompletedAt": "2026-10-16T17:59:00Z",
+            "status": {"generation": 2, "digest": "sha256:" + "d" * 64, "rotationCompletedAt": "2026-10-16T17:59:00Z",
                        "restarts": {"workloads": []}}}
 
 
@@ -41,7 +41,7 @@ def workload(kind="Deployment"):
              "spec": {"replicas": 1, "selector": {"matchLabels": {ce.CASE: "work"}},
                       "template": {"metadata": {"annotations": {
                           ce.RUNTIME + "app": RID,
-                          ce.BARRIER + RID: json.dumps(ce.barrier_for(image()))}}}},
+                          ce.ROLLOUT + RID: json.dumps(ce.rollout_for(image()))}}}},
              "status": {"observedGeneration": 2}}
     if kind == "Deployment":
         value["status"].update(replicas=1, updatedReplicas=1, readyReplicas=1, availableReplicas=1)
@@ -63,7 +63,8 @@ def pod(uid="new-pod", kind="ReplicaSet", owner="rs-owned", *, ready=True):
                                                "restartCount": 0, "state": {"running": {}}}]}}
     value["metadata"]["annotations"] = {
         ce.RUNTIME + "app": RID,
-        ce.BARRIER + RID: json.dumps(ce.barrier_for(image())),
+        ce.ROLLOUT + RID: json.dumps(ce.rollout_for(image())),
+        ce.PIN + RID: json.dumps(ce.pin_for(image())),
     }
     value["metadata"]["ownerReferences"] = [{"kind": kind, "uid": owner, "controller": True}]
     return value
@@ -519,7 +520,7 @@ class ManifestTests(unittest.TestCase):
                 self.assertEqual(obj["metadata"]["annotations"][ce.OPT_IN], "true")
                 annotations = obj["spec"]["template"]["metadata"]["annotations"]
                 self.assertEqual(annotations[ce.RUNTIME + "app"], RID)
-                self.assertFalse(any(key.startswith(ce.BARRIER) for key in annotations))
+                self.assertFalse(any(key.startswith((ce.ROLLOUT, ce.PIN)) for key in annotations))
                 self.assertEqual(obj["spec"]["template"]["spec"]["restartPolicy"], "Always")
                 self.assertEqual(obj["spec"]["template"]["spec"]["containers"][0]["image"],
                                  self.h.app_images["python"])
@@ -660,11 +661,24 @@ class RolloutTests(unittest.TestCase):
             ce.verify_restart(image(), workload(), [pod("old")], [pod(ready=False)], row(),
                               expected="Complete")
 
-    def test_missing_pod_barrier_refuses_completion(self):
+    def test_missing_pod_rollout_trigger_refuses_completion(self):
         p = pod()
-        del p["metadata"]["annotations"][ce.BARRIER + RID]
+        del p["metadata"]["annotations"][ce.ROLLOUT + RID]
         with self.assertRaises(ce.Failure):
             ce.verify_restart(image(), workload(), [pod("old")], [p], row(), expected="Complete")
+
+    def test_replacement_pod_without_latest_admission_pin_refuses_completion(self):
+        stale = dict(ce.pin_for(image()), generation=1)
+        for name, value in (("missing", None), ("stale", json.dumps(stale)),
+                            ("digest", json.dumps(dict(ce.pin_for(image()), digest="sha256:" + "e" * 64)))):
+            with self.subTest(name):
+                p = pod()
+                if value is None:
+                    del p["metadata"]["annotations"][ce.PIN + RID]
+                else:
+                    p["metadata"]["annotations"][ce.PIN + RID] = value
+                with self.assertRaisesRegex(ce.Failure, "admission did not pin"):
+                    ce.verify_restart(image(), workload(), [pod("old")], [p], row(), expected="Complete")
 
     def test_controller_observed_generation_required(self):
         for kind in ("Deployment", "StatefulSet", "DaemonSet"):
@@ -804,7 +818,7 @@ class PacingTests(unittest.TestCase):
 class BlockedPodTests(unittest.TestCase):
     def blocked(self, reason="RuntimeImageInstalling"):
         return {"name": "pod", "namespace": NS, "uid": "new-pod", "node": "real-owned-node",
-                "minimumGeneration": 2, "reason": reason}
+                "pinnedGeneration": 2, "reason": reason}
 
     def waiting_pod(self):
         p = pod(ready=False)
@@ -857,9 +871,9 @@ class BlockedPodTests(unittest.TestCase):
         with self.assertRaises(ce.Failure):
             ce.blocked_pod_evidence(record, [p], 2, [])
 
-    def test_wrong_uid_name_node_and_minimum_refused(self):
+    def test_wrong_uid_name_node_and_pinned_generation_refused(self):
         for field, value in (("uid", "other"), ("name", "other"), ("node", "other"),
-                             ("namespace", "other"), ("minimumGeneration", 1)):
+                             ("namespace", "other"), ("pinnedGeneration", 1)):
             with self.subTest(field=field):
                 blocked = self.blocked()
                 blocked[field] = value

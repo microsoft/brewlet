@@ -9,7 +9,7 @@ some workloads on an older source.
 
 The `RuntimeImage`'s Kubernetes UID identifies its inventory epoch. If you
 delete and recreate a `RuntimeImage` with the same name, it gets a new epoch;
-old installed roots and old generation barriers are not reused. Generations
+old installed roots and old generation pins are not reused. Generations
 increase monotonically within an epoch.
 
 Each generation is installed read-only under
@@ -23,8 +23,11 @@ is renewed only after the node rechecks approval and ownership.
 1. Update `spec.source.image` on the `RuntimeImage` to the new digest, keeping
    the same ID.
 2. Each node validates and installs the new generation.
-3. New containers use the new generation. Running containers keep the
-   generation they started with until they are replaced.
+3. New workload revisions pin the new generation. Pods of an existing
+   revision—including replacements and scale-out Pods—keep that revision's
+   pin, and a rollback reuses the previous revision's pin while it remains
+   retained and authorized. Running containers keep their generation until
+   they exit.
 
 Rotation alone does not restart running applications. To have Brewlet restart
 them, enable `operator.rotationRestarts.enabled` in the chart and opt in each
@@ -38,8 +41,9 @@ metadata:
 ```
 
 The operator restarts a workload by setting the
-`runtime-generation.brewlet.sh/<id>` barrier annotation on its Pod template, so
-the workload's own rollout strategy replaces its Pods. It does not delete Pods
+`runtime-rollout.brewlet.sh/<id>` trigger annotation on its Pod template, so
+the workload's own rollout strategy creates a new revision that admission pins
+to the new generation. It does not delete Pods
 or change update strategies. By default it restarts up to five workloads at
 once, with a ten-minute progress deadline per workload. Workloads using
 `OnDelete` are reported as not applicable. Paused or partitioned rollouts, and
@@ -58,7 +62,7 @@ the workload to be safe.
 The annotation is the workload owner's consent, so platform operators need no
 patch rights in application namespaces. The chart pairs the operator's patch
 RBAC with a `ValidatingAdmissionPolicy` that only lets the operator advance one
-selected runtime barrier on opted-in Brewlet workloads. It denies all other changes,
+selected runtime rollout trigger on opted-in Brewlet workloads. It denies all other changes,
 creates and deletes, workloads without the annotation, and the
 `kube-system`, `kube-public` and `kube-node-lease` namespaces. The policy
 requires Kubernetes 1.30 or later. To limit restarts to specific namespaces, list
@@ -71,6 +75,138 @@ operator:
     enabled: true
     namespaces: [payments, storefront]
 ```
+
+### Revision pins, rollback and revocation
+
+Admission pins each workload revision (ReplicaSet, StatefulSet/DaemonSet
+ControllerRevision or Job) to one runtime generation when its first Pod is
+created. Scale-out, replacement and rollback Pods of that revision reuse the
+pin, so a rotation never mixes generations inside one revision. `kubectl
+rollout undo` returns to the previous revision's generation, which nodes
+reinstall on demand if needed. kubectl copies the restored ReplicaSet's pin
+and owner annotations onto the Deployment; Brewlet admission removes them from
+the Deployment and prints a warning, while the ReplicaSet keeps its pin.
+`status.history` retains the latest 32
+generations plus every older generation referenced by a retained workload
+revision. Older unreferenced entries may be pruned and can no longer be started.
+`status.unavailableRollbackTargets` lists up to 256 unavailable revisions. If
+the list is incomplete, `status.unavailableRollbackTargetsTruncated` is true
+and `status.unavailableRollbackTargetCounts` plus the
+`brewlet_runtime_unavailable_rollback_targets` metric report the full counts.
+
+To withdraw a bad generation without removing the ID, append it to
+`spec.revokedGenerations`. Admission refuses the change with
+`RuntimeImageReferenced` while any retained ReplicaSet, ControllerRevision,
+Job or running Pod still pins that generation, and lists the referencing
+objects; roll those workloads forward and delete the old revisions first.
+Generations that were never allocated cannot be revoked. Once accepted,
+revocation is permanent: new Pods pinned to it are denied with
+`RuntimeImageRevoked`, running Pods keep running, and entries cannot be
+removed. Revoking the current generation blocks admission of new
+revisions until you roll forward; Brewlet never falls back to an older
+generation. Existing revisions pinned to other, unrevoked generations remain
+usable: the node stays schedulable for other runtimes, the runtime's label
+stays `available` while older generations can still start, and nodes keep
+those generations on disk. To reapprove the same digest, increase `spec.approvalRevision`; this
+allocates a new generation rather than un-revoking the old one.
+
+```sh
+kubectl get rs,controllerrevisions,jobs,pods -A -o json | \
+  jq -r '.items[] | select(.metadata.annotations["runtime-generation.brewlet.sh/java-21"]) |
+    "\(.kind) \(.metadata.namespace)/\(.metadata.name) \(.metadata.annotations["runtime-generation.brewlet.sh/java-21"])"'
+(
+  set -eu
+  runtime=java-21
+  generation=7
+  snapshot=$(kubectl get runtimeimage "$runtime" -o json)
+  patch=$(printf '%s\n' "$snapshot" | jq -ce --argjson generation "$generation" '
+    [
+      {op: "test", path: "/metadata/uid", value: .metadata.uid},
+      {op: "test", path: "/metadata/resourceVersion",
+       value: .metadata.resourceVersion},
+      {op: "add", path: "/spec/revokedGenerations",
+       value: ((.spec.revokedGenerations // []) + [$generation] | unique)}
+    ]')
+  kubectl patch runtimeimage "$runtime" --type=json -p "$patch"
+)
+kubectl get runtimeimage java-21 -o jsonpath='{.status.unavailableRollbackTargets}'
+```
+
+The patch preserves prior entries and avoids adding duplicates, including when
+`spec.revokedGenerations` is absent. Its UID and resource-version tests reject
+the update if the RuntimeImage was recreated or changed after the read. If a
+test fails, inspect the latest object and references, confirm that the target
+generation still belongs to the intended RuntimeImage UID, then rerun the
+read-and-patch block. Do not retry the stale patch or remove its tests.
+
+`status.unavailableRollbackTargets`, `RollbackTargetUnavailable` events and
+`brewlet_runtime_unavailable_rollback_targets` list retained revisions whose
+pin is revoked, pruned or from an old epoch. Because referenced generations
+cannot be revoked or pruned and a referenced `RuntimeImage` cannot be deleted,
+this list normally stays empty; entries indicate that admission was bypassed.
+Rolling back to one of them is denied; roll forward instead.
+
+To stop unrelated workloads from selecting a runtime while keeping it usable by
+workloads that already have a retained pin, close admission:
+
+```sh
+kubectl patch runtimeimage java-21 --type merge \
+  -p '{"spec":{"admission":"Closed"}}'
+kubectl get runtimeimage java-21 -o jsonpath='{.spec.admission}{"\n"}'
+```
+
+Admission still allows Pods of revisions that already carry a valid pin.
+ReplicaSets owned by any controller (including Deployments and Argo Rollouts),
+StatefulSets and DaemonSets may create a new revision on the closed runtime
+only when a retained revision of that same controller UID has a pin for the
+same runtime ID and inventory epoch. New workloads, standalone Pods, new Jobs,
+and recreated controllers are denied with `RuntimeImageClosed`. Revisions
+without an owner binding cannot be reused while closed; reopen admission
+before restarting or rolling those workloads to record their owner.
+Ownership is stored separately in
+`runtime-owner.brewlet.sh/<runtime-id>` on the revision, so rebinding after
+adoption preserves the exact generation pin, even if a newer generation is
+available. Generation pins cannot be changed or removed, including by the
+admission service account. If all retained revisions carrying a valid pin are
+deleted, the workload is treated as new. Reopen admission with:
+
+```sh
+kubectl patch runtimeimage java-21 --type merge \
+  -p '{"spec":{"admission":"Open"}}'
+```
+
+Closing admission is reversible and does not change node labels, installed
+generations or running workloads. It is not a hard freeze for workloads already
+using the runtime; they can continue to roll out revisions under the same
+controller identity. If a retained pin refers to a revoked or unavailable
+generation while admission is closed, reopen admission to allow a new revision
+to pin the approved target generation. To retire a runtime, move those
+workloads to another runtime, remove the old revisions, then remove the runtime
+from profiles and delete its `RuntimeImage`.
+
+Deleting a `RuntimeImage` (directly or with `brewlet k8s runtime remove`) is
+likewise refused while any revision or Pod pins one of its generations, even
+with `--force`. The required `RuntimeImage` webhook fails closed: creates,
+updates (including revocations) and deletes wait for admission to be available,
+even when the `NodeProfile` webhook is configured to fail open.
+
+### Admission webhook outage
+
+An admission outage means the Kubernetes API server cannot call Brewlet's
+admission service, for example because it has no ready endpoints or its TLS
+certificate is invalid. With the installed fail-closed webhooks, new Brewlet
+Pods cannot be admitted; existing running containers are not stopped by the
+outage. `RuntimeImage` creates, updates and deletes also fail, including
+revocations, closing admission and operator writes to finalizers and the
+allocation journal. Status updates use a separate subresource and are not
+blocked by the `RuntimeImage` webhook itself.
+
+After the service recovers, controllers may retry Pod creation immediately;
+applying a pending revocation or closure is not atomic with recovery. Take
+separate workload-level precautions if those retries must not occur before
+the runtime is safe. Closing admission does not stop existing workloads from
+using their valid pins, and revocation still requires removing references to
+the generation as described above.
 
 ## Observe actual bindings
 

@@ -123,10 +123,10 @@ func TestRestartSelectionPatchIdempotenceAndRecovery(t *testing.T) {
 		t.Fatalf("restart not durably recorded: patches=%d record=%+v", f.patches, r)
 	}
 	_ = f.engine.Client.Get(context.Background(), client.ObjectKeyFromObject(d), d)
-	barrierKey := runtimeworkload.RuntimeGenerationAnnotation(f.image.Name)
-	b, err := barrierValue(d.Spec.Template.Annotations[barrierKey], f.image.Name, f.image.UID)
+	triggerKey := runtimeworkload.RuntimeRolloutAnnotation(f.image.Name)
+	b, err := rolloutValue(d.Spec.Template.Annotations[triggerKey], f.image.Name, f.image.UID)
 	if err != nil || b.Generation != 7 {
-		t.Fatalf("wrong barrier: %+v %v", b, err)
+		t.Fatalf("wrong rollout trigger: %+v %v", b, err)
 	}
 	// A fresh controller observes persisted status and never reapplies a patch.
 	f.engine = &RestartEngine{Client: f.engine.Client, Reader: f.engine.Reader, MaxConcurrent: 1, Now: func() time.Time { return f.now }}
@@ -166,18 +166,18 @@ func TestRestartEpochMismatchRequiresOwnerAcknowledgement(t *testing.T) {
 	f := restartSetup(t)
 	d := f.deployment(t, "api")
 	ctx := context.Background()
-	barrierKey := runtimeworkload.RuntimeGenerationAnnotation(f.image.Name)
-	d.Spec.Template.Annotations[barrierKey] = `{"id":"python-3.12","inventoryUID":"retired-epoch","generation":6}`
+	triggerKey := runtimeworkload.RuntimeRolloutAnnotation(f.image.Name)
+	d.Spec.Template.Annotations[triggerKey] = `{"id":"python-3.12","inventoryUID":"retired-epoch","generation":6}`
 	_ = f.engine.Client.Update(ctx, d)
 	f.run(t)
 	if f.patches != 0 || f.record(t, d.UID).Phase != "EpochMismatch" {
 		t.Fatal("old epoch silently rewritten")
 	}
 	_ = f.engine.Client.Get(ctx, client.ObjectKeyFromObject(d), d)
-	if !strings.Contains(d.Spec.Template.Annotations[barrierKey], "retired-epoch") {
+	if !strings.Contains(d.Spec.Template.Annotations[triggerKey], "retired-epoch") {
 		t.Fatal("owner acknowledgement bypassed")
 	}
-	delete(d.Spec.Template.Annotations, barrierKey)
+	delete(d.Spec.Template.Annotations, triggerKey)
 	_ = f.engine.Client.Update(ctx, d)
 	f.run(t)
 	if f.patches != 1 || f.record(t, d.UID).Phase != "Rolling" {
@@ -224,12 +224,16 @@ func TestRestartColdAndExcludedPodDeadlineDeferredThenRecovery(t *testing.T) {
 				p.Status.ContainerStatuses = nil
 				f.image.Status.Rotation.ExcludedNodes = []api.RotationNode{{Name: "node", UID: "node", Reason: "NodeWideStartupFence"}}
 			}
+			status := p.Status
+			p.Annotations[runtimeworkload.RuntimeGenerationAnnotation(f.image.Name)] = `{"id":"python-3.12","inventoryUID":"epoch","generation":7,"digest":"` + f.image.Status.Digest + `"}`
+			_ = f.engine.Client.Update(ctx, p)
+			p.Status = status
 			_ = f.engine.Client.Status().Update(ctx, p)
 			f.now = f.now.Add(11 * time.Minute)
 			f.run(t)
 			r := f.record(t, d.UID)
-			if r.Phase != "Deferred" || len(r.BlockedPods) != 1 || r.BlockedPods[0].UID != p.UID || r.BlockedPods[0].Node != "node" || r.BlockedPods[0].MinimumGeneration != 7 {
-				t.Fatalf("cold/barrier timeout misreported: %+v", r)
+			if r.Phase != "Deferred" || len(r.BlockedPods) != 1 || r.BlockedPods[0].UID != p.UID || r.BlockedPods[0].Node != "node" || r.BlockedPods[0].PinnedGeneration != 7 {
+				t.Fatalf("cold/pin timeout misreported: %+v", r)
 			}
 			if f.patches != 2 || f.record(t, next.UID).Phase != "Rolling" {
 				t.Fatal("deferred installation retained rollout slot")

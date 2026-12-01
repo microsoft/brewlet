@@ -69,6 +69,66 @@ class ProjectWork(unittest.TestCase):
         return instance
 
 
+class FilesystemShimTests(ProjectWork):
+    def filesystem_harness(self):
+        instance = self.harness(scenario="accounting", pinned=False, local_language="python")
+        instance.executable = mock.Mock(return_value=["python"])
+        instance.apply = mock.Mock()
+        instance.wait = mock.Mock()
+        instance.delete = mock.Mock()
+        instance.record = mock.Mock()
+        output = json.dumps({"volume": "explicit volume"})
+        instance.exec = mock.Mock(return_value=SimpleNamespace(stdout=output))
+
+        def kubectl(*args, **kwargs):
+            if args[0] == "logs":
+                text = "explicit temporary volume" if args[-1] == "filesystem-temp" else output
+                return SimpleNamespace(stdout=text)
+            if "-o" in args:
+                return SimpleNamespace(stdout=json.dumps({"spec": {"containers": [
+                    {"securityContext": {"readOnlyRootFilesystem": True}}]}}))
+            pod = json.loads(kwargs["input"])
+            reason = ("ReadOnlyRootRequired" if pod["metadata"]["name"] == "filesystem-writable"
+                      else "RuntimeMountNotAllowed")
+            return SimpleNamespace(returncode=1, stderr=reason)
+
+        instance.kubectl = mock.Mock(side_effect=kubectl)
+        pin = {"id": h.IDS["python"], "inventoryUID": "epoch",
+               "generation": 2, "digest": "sha256:" + "a" * 64}
+        instance.runtime_image_pin = mock.Mock(return_value=pin)
+        instance.bypass_admission = mock.Mock()
+        instance.restore_admission = mock.Mock()
+        instance.no_start = mock.Mock()
+        return instance, pin
+
+    def test_bypassed_filesystem_probes_carry_the_current_pin(self):
+        from filesystem import execute
+        instance, pin = self.filesystem_harness()
+        execute(instance)
+        expected = [("filesystem-writable", "ReadOnlyRootRequired"),
+                    ("filesystem-mount-false", "RuntimeMountNotAllowed"),
+                    ("filesystem-mount-true", "RuntimeMountNotAllowed")]
+        self.assertEqual(expected, [call.args for call in instance.no_start.call_args_list])
+        names = {name for name, _ in expected}
+        pods = [call.args[0] for call in instance.apply.call_args_list
+                if call.args[0]["metadata"]["name"] in names]
+        self.assertEqual(names, {pod["metadata"]["name"] for pod in pods})
+        for pod in pods:
+            self.assertEqual(pin, json.loads(
+                pod["metadata"]["annotations"]["runtime-generation.brewlet.sh/" + h.IDS["python"]]))
+            self.assertEqual(instance.node, pod["spec"]["nodeName"])
+        instance.bypass_admission.assert_called_once()
+        instance.restore_admission.assert_called_once()
+
+    def test_failed_shim_probe_restores_admission(self):
+        from filesystem import execute
+        instance, _ = self.filesystem_harness()
+        instance.no_start.side_effect = RuntimeError("shim probe failed")
+        with self.assertRaisesRegex(RuntimeError, "shim probe failed"):
+            execute(instance)
+        instance.restore_admission.assert_called_once()
+
+
 class ProductionContextTests(ProjectWork):
     def source_fixture(self):
         from acceptance import evidence_test
@@ -599,20 +659,29 @@ class SafetyTests(ProjectWork):
         self.assertEqual(instance.profile_object()["spec"]["runtimeImages"],
                          [{"id": h.IDS["python"], "install": "OnDemand"}])
 
-    def test_single_runtime_security_and_barrier_probes_use_the_selected_fixture(self):
+    def admitted_pin_harness(self):
         instance = self.harness(scenario="runtime", pinned=False, local_language="node")
-        instance.initial = {"node": {"metadata": {"generation": 1, "inventoryUID": "epoch"}}}
+        digest = "sha256:" + "a" * 64
+        instance.initial = {"node": {"metadata": {"generation": 1, "inventoryUID": "epoch",
+                                                  "sourceDigest": digest}}}
+        instance.get = mock.Mock(return_value={"status": {"generation": 1, "digest": digest}})
+        pin = {"id": h.IDS["node"], "inventoryUID": "epoch", "generation": 1, "digest": digest}
+        annotations = {"runtime-generation.brewlet.sh/" + h.IDS["node"]: json.dumps(pin)}
+        instance.kubectl = mock.Mock(return_value=subprocess.CompletedProcess(
+            [], 0, json.dumps({"metadata": {"annotations": annotations}}), ""))
+        return instance
+
+    def test_single_runtime_security_and_pin_probes_use_the_selected_fixture(self):
+        instance = self.admitted_pin_harness()
         instance.bypass_admission = mock.Mock()
         instance.restore_admission = mock.Mock()
         instance.apply = mock.Mock()
         instance.no_start = mock.Mock()
-        instance.kubectl = mock.Mock(return_value=subprocess.CompletedProcess(
-            [], 1, "", "InvalidRuntimeGeneration"))
         instance.start_held_exec = mock.Mock(side_effect=RuntimeError("rotation reached"))
         with self.assertRaisesRegex(RuntimeError, "rotation reached"):
-            instance.barriers_and_rotation()
-        self.assertEqual(instance.apply.call_count, 9)
-        self.assertEqual(instance.kubectl.call_count, 2)
+            instance.pins_and_rotation()
+        self.assertEqual(instance.apply.call_count, 10)
+        instance.kubectl.assert_called_once()
         for call in instance.apply.call_args_list:
             pod = call.args[0]
             self.assertEqual(pod["metadata"]["annotations"]["runtime-image.brewlet.sh/app"], h.IDS["node"])
@@ -623,16 +692,28 @@ class SafetyTests(ProjectWork):
                  for call in instance.no_start.call_args_list if call.args[1] == "RootNotSupported"}
         self.assertEqual({"root-bound": ["SEC-02"], "root-group-bound": ["SEC-02"],
                           "root-supplementary-bound": ["SEC-02"]}, roots)
+        self.assertIn(("pin-missing", "RuntimeGenerationPinMissing"),
+                      [call.args[:2] for call in instance.no_start.call_args_list])
+        missing = next(call.args[0] for call in instance.apply.call_args_list
+                       if call.args[0]["metadata"]["name"] == "pin-missing")
+        self.assertFalse(any(key.startswith("runtime-generation.brewlet.sh/")
+                             for key in missing["metadata"]["annotations"]))
 
-    def test_ambiguous_barrier_probe_requires_real_admission_reason_not_generic_failure(self):
-        instance = self.harness(scenario="runtime", pinned=False, local_language="node")
-        instance.initial = {"node": {"metadata": {"generation": 1, "inventoryUID": "epoch"}}}
-        for code, error in ((0, ""), (1, "webhook unavailable"), (1, "unrelated validation failure")):
-            with self.subTest(code=code, error=error):
-                instance.kubectl = mock.Mock(return_value=subprocess.CompletedProcess([], code, "", error))
-                instance.bypass_admission = mock.Mock()
-                with self.assertRaisesRegex(h.Failure, "real admission accepted"):
-                    instance.barriers_and_rotation()
+    def test_user_pin_probe_requires_admission_to_pin_latest_generation(self):
+        key = "runtime-generation.brewlet.sh/" + h.IDS["node"]
+        kept = {"id": h.IDS["node"], "inventoryUID": "user-supplied-epoch", "generation": 101,
+                "digest": "sha256:" + "0" * 64}
+        instance = self.admitted_pin_harness()
+        instance.bypass_admission = mock.Mock()
+        for name, annotations, code, error in (
+                ("denied", {}, 1, "real admission denied"),
+                ("kept", {key: json.dumps(kept)}, 0, "kept a user-supplied pin"),
+                ("absent", {}, 0, "kept a user-supplied pin")):
+            with self.subTest(name):
+                instance.kubectl = mock.Mock(return_value=subprocess.CompletedProcess(
+                    [], code, json.dumps({"metadata": {"annotations": annotations}}), ""))
+                with self.assertRaisesRegex(h.Failure, error):
+                    instance.pins_and_rotation()
                 instance.bypass_admission.assert_not_called()
                 instance.kubectl.assert_called_once()
 
@@ -884,15 +965,31 @@ class ContractTests(ProjectWork):
 
     def test_bound_negative_has_explicit_nonroot_independent_of_admission(self):
         instance = self.harness()
-        barrier = {"id": h.IDS["python"], "inventoryUID": "epoch", "generation": 3}
-        pod = instance.pod("negative", "python", barrier=barrier, bound=True)
+        pin = {"id": h.IDS["python"], "inventoryUID": "epoch", "generation": 3,
+               "digest": "sha256:" + "a" * 64}
+        pod = instance.pod("negative", "python", pin=pin, bound=True)
         self.assertEqual(pod["spec"]["nodeName"], instance.node)
         security = pod["spec"]["containers"][0]["securityContext"]
         self.assertEqual((security["runAsUser"], security["runAsGroup"]), (65532, 65532))
         self.assertFalse(security["allowPrivilegeEscalation"])
         self.assertEqual(security["capabilities"]["drop"], ["ALL"])
         self.assertEqual(json.loads(pod["metadata"]["annotations"][
-            "runtime-generation.brewlet.sh/" + h.IDS["python"]]), barrier)
+            "runtime-generation.brewlet.sh/" + h.IDS["python"]]), pin)
+
+    def test_runtime_image_pin_uses_current_inventory_epoch_and_generation(self):
+        instance = self.harness()
+        inventory = {"metadata": {"uid": "current-epoch"},
+                     "status": {"generation": 8, "digest": "sha256:" + "a" * 64}}
+        instance.get = mock.Mock(return_value=inventory)
+
+        pin = instance.runtime_image_pin("python")
+        pod = instance.pod("revoked", "python", pin=pin, bound=True)
+
+        self.assertEqual(pin, {"id": h.IDS["python"], "inventoryUID": "current-epoch",
+                               "generation": 8, "digest": "sha256:" + "a" * 64})
+        self.assertEqual(json.loads(pod["metadata"]["annotations"][
+            "runtime-generation.brewlet.sh/" + h.IDS["python"]]), pin)
+        instance.get.assert_called_once_with("runtimeimage", h.IDS["python"])
 
     def test_profile_has_explicit_controlplane_pool_and_exact_toleration(self):
         profile = self.harness().profile_object()
@@ -1043,8 +1140,8 @@ class CallbackOrderTests(ProjectWork):
         instance = self.harness(scenario=scenario, retain_on_failure=retain_on_failure,
                                 local_language=local_language, pinned=local_language is None)
         calls = []
-        for name in ("preflight", "provision_cluster", "prepare_images", "install",
-                     "startup", "application_execution", "barriers_and_rotation",
+        for name in ("preflight", "provision_cluster", "prepare_images", "install", "revision_pin_policy",
+                     "startup", "application_execution", "pins_and_rotation",
                      "pinned_revocation", "production_cleanup", "stop_helpers",
                      "diagnostics", "save"):
             setattr(instance, name, mock.Mock(side_effect=lambda name=name: calls.append(name)))
@@ -1070,7 +1167,8 @@ class CallbackOrderTests(ProjectWork):
                 calls.append("observer_stop")
 
         modules = {
-            "admission_contract": SimpleNamespace(exercise=callback("admission_contract")),
+            "admission_contract": SimpleNamespace(availability=callback("admission_availability"),
+                                                  exercise=callback("admission_contract")),
             "authority_checks": SimpleNamespace(initial_fence=callback("initial_fence")),
             "profile_cli": SimpleNamespace(exercise=callback("profile_cli")),
             "runtime_contract": SimpleNamespace(durable_generations=callback("durable_generations"),
@@ -1099,7 +1197,8 @@ class CallbackOrderTests(ProjectWork):
             self.assertEqual(instance.execute(), 0)
         self.assertEqual(calls, [
             "preflight", "provision_cluster", "prepare_images", "bootstrap_delivery",
-            "install", "admission_contract", "initial_fence", "startup", "profile_cli", "observer_start", "application_execution", "barriers_and_rotation",
+            "install", "admission_availability", "admission_contract", "initial_fence", "revision_pin_policy",
+            "startup", "profile_cli", "observer_start", "application_execution", "pins_and_rotation",
             "observability", "observer_stop", "durable_generations", "protected_identity", "rotation_participants",
             "filesystem", "accounting", "delivery", "container_roles", "lifecycle",
             "control_edges", "pinned_revocation",
@@ -1123,8 +1222,8 @@ class CallbackOrderTests(ProjectWork):
                              for gap in instance.result["gaps"]))
         self.assertEqual(instance.result["selectedScenario"], "pr")
         self.assertFalse(instance.result["fullAcceptance"])
-        for name in ("admission_contract", "initial_fence", "startup", "profile_cli", "application_execution",
-                     "barriers_and_rotation", "observability", "durable_generations",
+        for name in ("admission_availability", "admission_contract", "initial_fence", "startup", "profile_cli", "application_execution",
+                     "revision_pin_policy", "pins_and_rotation", "observability", "durable_generations",
                      "protected_identity", "pinned_revocation", "production_cleanup", "destroy"):
             self.assertIn(name, calls)
         self.assertLess(calls.index("durable_generations"), calls.index("protected_identity"))
@@ -1150,8 +1249,16 @@ class CallbackOrderTests(ProjectWork):
                     shutil.rmtree(self.work)
                 instance = self.harness(scenario="pr", **kwargs)
                 key = "brewlet.sh/runtime." + h.IDS["python"]
-                ri = {"metadata": {"deletionTimestamp": "now", "finalizers": ["x"]},
-                      "status": {"conditions": [], "reason": "blocked"}}
+                pin_key = "runtime-generation.brewlet.sh/" + h.IDS["python"]
+                ri = {"metadata": {"uid": "runtime-uid", "deletionTimestamp": "now",
+                                   "finalizers": ["x"]},
+                      "status": {"generation": 2, "digest": "sha256:" + "a" * 64,
+                                 "conditions": [], "reason": "blocked"}}
+                pinned_pod = {"metadata": {"name": "python-old", "namespace": instance.namespace,
+                                           "uid": "pod-uid",
+                                           "labels": {h.OWNER: instance.run_id},
+                                           "annotations": {pin_key: "generation-1"}}}
+                python_pod_exists = [True]
                 snapshots = iter([{"metadata": {"labels": {key: "ready"}}, "spec": {}}])
                 fenced = {"metadata": {"labels": {key: "ready"}},
                           "spec": {"taints": [{"key": h.FENCE, "value": "provisioning",
@@ -1162,21 +1269,45 @@ class CallbackOrderTests(ProjectWork):
                         return {"spec": {"runtimeImages": [{"id": h.IDS["python"], "install": "OnDemand"}]},
                                 "metadata": {"generation": 1},
                                 "status": {"provisioningGeneration": 1}}
-                    return ri if kind == "runtimeimage" else {"spec": {}}
+                    if kind == "runtimeimage":
+                        return ri
+                    if kind == "pods":
+                        return {"items": [pinned_pod] if python_pod_exists[0] else []}
+                    if kind in ("replicasets", "controllerrevisions", "jobs"):
+                        return {"items": []}
+                    return {"spec": {}}
                 instance.get = get
                 instance.wait = lambda _label, check, timeout=None: h.require(check(), _label)
                 instance.initial = {language: {"lease": "lease"} for language in instance.languages}
                 instance.lease = lambda _pod: "lease"
-                instance.kubectl = lambda *_args: mock.Mock(
-                    stdout="provider-pinned label refusal provider startup-taint write refusal")
+                def kubectl(*args, **_kwargs):
+                    if args[0] == "delete":
+                        return mock.Mock(returncode=1, stderr="RuntimeImageReferenced")
+                    return mock.Mock(
+                        returncode=0, stdout="provider-pinned label refusal "
+                        "provider startup-taint write refusal")
+                instance.kubectl = mock.Mock(side_effect=kubectl)
                 for name in ("replace_inventory_spec", "install_interceptor", "configure_interceptor",
-                             "delete", "assert_report", "http", "bypass_admission", "restore_admission",
+                             "assert_report", "http", "bypass_admission", "restore_admission",
                              "apply", "no_start", "advertised"):
                     setattr(instance, name, mock.Mock(return_value=True))
+                def delete(kind, *_args, **_kwargs):
+                    if kind == "pod":
+                        python_pod_exists[0] = False
+                instance.delete = mock.Mock(side_effect=delete)
                 instance.pod = mock.Mock(side_effect=lambda name, language, **_: (name, language))
                 instance.record = mock.Mock()
                 with mock.patch.object(h.time, "sleep"):
                     instance.pinned_revocation()
+                instance.pod.assert_any_call(
+                    "revoked-bound", "python",
+                    pin={"id": h.IDS["python"], "inventoryUID": "runtime-uid",
+                         "generation": 2, "digest": "sha256:" + "a" * 64},
+                    bound=True)
+                self.assertEqual([call.args[0] for call in instance.delete.call_args_list],
+                                 ["pod", "runtimeimage"])
+                dry_run = instance.kubectl.call_args_list[0]
+                self.assertEqual(json.loads(dry_run.kwargs["input"])["dryRun"], ["All"])
                 pods = [call.args for call in instance.pod.call_args_list]
                 names = [call.args[0] for call in instance.record.call_args_list]
                 if pending:
@@ -1185,7 +1316,10 @@ class CallbackOrderTests(ProjectWork):
                                   "bound revoked start fails", names)
                 else:
                     self.assertNotIn("nodewide-fence-pending", [pod[0] for pod in pods])
-                    self.assertFalse(any("node-wide" in name for name in names))
+                    self.assertIn("real API server refuses RuntimeImage deletion while workloads pin generations",
+                                  names)
+                    self.assertIn("real pinned-label fallback retains old leases and bound revoked start fails",
+                                  names)
                     self.assertTrue(any(gap.startswith("INV-05 node-wide fallback fence")
                                         for gap in instance.result["gaps"]))
 
@@ -1299,8 +1433,9 @@ class CallbackOrderTests(ProjectWork):
                             for gap in instance.result["gaps"]))
         self.assertFalse(instance.result["fullAcceptance"])
         for required in ("bootstrap_delivery", "startup", "application_execution",
-                         "barriers_and_rotation", "observability", "production_cleanup", "destroy"):
+                         "pins_and_rotation", "observability", "production_cleanup", "destroy"):
             self.assertIn(required, calls)
+        self.assertNotIn("revision_pin_policy", calls)
         for omitted in ("control_edges", "before_cleanup", "after_cleanup", "pinned_revocation",
                         "accounting", "delivery", "maven_node", "container_roles", "lifecycle"):
             self.assertNotIn(omitted, calls)
@@ -1377,6 +1512,39 @@ class CallbackOrderTests(ProjectWork):
             self.assertEqual(instance.execute(), 1)
         self.assertIn("destroy", calls)
         self.assertEqual(instance.result["outcome"], "failed")
+
+
+class ProductionCleanupTests(unittest.TestCase):
+    def test_retired_runtime_tasks_allow_profile_cleanup_to_finalize(self):
+        state = {"nodeprofile": {"metadata": {"labels": {}}}}
+
+        def get(kind, name=None, namespace=None, absent=False):
+            if kind == "pods":
+                return {"items": []}
+            if kind in ("nodeprofile", "runtimeimage"):
+                return None if absent else state["nodeprofile"]
+            raise AssertionError("unexpected resource: " + kind)
+
+        instance = SimpleNamespace(
+            languages=["python"], retired_languages={"python"}, profile="profile",
+            namespace="workloads", node_uid=NODE_UID,
+            owned={("nodeprofile", "", "profile"): "profile-uid"},
+            get=mock.Mock(side_effect=get), delete=mock.Mock(),
+            wait=mock.Mock(side_effect=lambda _, predicate: self.assertTrue(predicate())),
+            node_snapshot=mock.Mock(return_value={"metadata": {"labels": {}}}),
+            node_exec=mock.Mock(return_value=SimpleNamespace(returncode=0)),
+            record=mock.Mock(), result={})
+
+        h.Harness.production_cleanup(instance)
+
+        instance.delete.assert_any_call("nodeprofile", "profile")
+        instance.record.assert_any_call(
+            "production profile cleanup finalizes after all runtime tasks retire",
+            {"nodeUID": NODE_UID}, ["OWN-02"])
+        instance.record.assert_any_call(
+            "production cleanup drains workloads before root/finalizer/claim release",
+            {"nodeUID": NODE_UID}, ["OWN-02", "LEASE-03"])
+        self.assertTrue(instance.result["productionCleanupVerified"])
 
 
 class WaitTests(unittest.TestCase):

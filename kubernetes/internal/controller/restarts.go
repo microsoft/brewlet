@@ -136,12 +136,15 @@ func (e *RestartEngine) outcome(w restartWorkload, s *api.WorkloadRestart, phase
 		e.Recorder.Event(w.object, kind, reason, message)
 	}
 }
-func barrierValue(raw, id string, uid types.UID) (api.Barrier, error) {
-	parsed, err := node.ParseBarrier(raw, id)
-	if err != nil || parsed == nil {
-		return api.Barrier{}, fmt.Errorf("InvalidRuntimeGeneration")
+
+// rolloutValue parses the pod-template rollout trigger. It only requests a
+// new workload revision; admission pins that revision to the latest
+// generation when its first Pod is created.
+func rolloutValue(raw, id string, uid types.UID) (api.RuntimeRollout, error) {
+	var b api.RuntimeRollout
+	if err := node.DecodeStrict([]byte(raw), &b); err != nil || b.ID != id || b.Generation < 1 || b.InventoryUID == "" {
+		return api.RuntimeRollout{}, fmt.Errorf("InvalidRuntimeGeneration")
 	}
-	b := api.Barrier{ID: parsed.ID, InventoryUID: types.UID(parsed.InventoryUID), Generation: parsed.Generation}
 	if b.InventoryUID != uid {
 		return b, fmt.Errorf("RuntimeImageEpochMismatch")
 	}
@@ -209,7 +212,7 @@ func (e *RestartEngine) Reconcile(ctx context.Context, im *api.RuntimeImage) err
 		opted := w.object.GetAnnotations()["brewlet.sh/restart-on-rotation"] == "true" && usesRuntime && w.template.Spec.RuntimeClassName != nil && *w.template.Spec.RuntimeClassName == "brewlet"
 		if !opted {
 			if idx >= 0 && im.Status.Restarts.Workloads[idx].Phase != "Complete" {
-				e.outcome(w, &im.Status.Restarts.Workloads[idx], "Deferred", "RestartDeferred", "workload opted out or changed runtime; existing barrier is not removed")
+				e.outcome(w, &im.Status.Restarts.Workloads[idx], "Deferred", "RestartDeferred", "workload opted out or changed runtime; existing rollout trigger is not removed")
 			}
 			continue
 		}
@@ -245,26 +248,26 @@ func (e *RestartEngine) Reconcile(ctx context.Context, im *api.RuntimeImage) err
 		s.BlockedPods = runtimeBlockers
 		taskBlockers := olderTaskBlockers(im, s)
 		s.BlockedPods = append(s.BlockedPods, taskBlockers...)
-		barrierKey := runtimeworkload.RuntimeGenerationAnnotation(im.Name)
-		raw := w.template.Annotations[barrierKey]
-		hasBarrier := false
+		triggerKey := runtimeworkload.RuntimeRolloutAnnotation(im.Name)
+		raw := w.template.Annotations[triggerKey]
+		hasTrigger := false
 		if raw != "" {
-			b, err := barrierValue(raw, im.Name, im.UID)
+			b, err := rolloutValue(raw, im.Name, im.UID)
 			if err != nil {
 				phase := "Failed"
 				if err.Error() == "RuntimeImageEpochMismatch" {
 					phase = "EpochMismatch"
 				}
-				e.outcome(w, s, phase, err.Error(), "workload owner must explicitly remove or update the incompatible barrier")
+				e.outcome(w, s, phase, err.Error(), "workload owner must explicitly remove or update the incompatible rollout trigger")
 				continue
 			}
 			if b.Generation > im.Status.Generation {
-				e.outcome(w, s, "Deferred", "RestartDeferred", "workload has a future minimum-generation barrier; it is not lowered")
+				e.outcome(w, s, "Deferred", "RestartDeferred", "workload has a rollout trigger for a future generation; it is not lowered")
 				continue
 			}
-			hasBarrier = b.Generation == im.Status.Generation
+			hasTrigger = b.Generation == im.Status.Generation
 		}
-		if hasBarrier {
+		if hasTrigger {
 			s.Patched = true
 			if s.StartedAt == nil {
 				v := metav1.NewTime(e.now())
@@ -273,9 +276,9 @@ func (e *RestartEngine) Reconcile(ctx context.Context, im *api.RuntimeImage) err
 		}
 		// Timed-out/deferred work continues observing eventual recovery, but is
 		// never repeatedly patched or counted as a successful restart.
-		if s.Patched && hasBarrier {
+		if s.Patched && hasTrigger {
 			if w.onDelete {
-				e.outcome(w, s, "NotApplicable", "RestartNotApplicable", "OnDelete requires manual pod replacement; the template barrier is installed")
+				e.outcome(w, s, "NotApplicable", "RestartNotApplicable", "OnDelete requires manual pod replacement; the template rollout trigger is installed")
 				continue
 			}
 			if w.deferred != "" {
@@ -296,7 +299,7 @@ func (e *RestartEngine) Reconcile(ctx context.Context, im *api.RuntimeImage) err
 			}
 			if e.expired(*s) {
 				if len(runtimeBlockers) > 0 {
-					e.outcome(w, s, "Deferred", "RestartDeferred", "runtime installation/authorization or excluded-node generation barrier exceeded the workload deadline")
+					e.outcome(w, s, "Deferred", "RestartDeferred", "runtime installation/authorization or excluded-node generation pin exceeded the workload deadline")
 				} else {
 					e.outcome(w, s, "Failed", "RestartFailed", "workload rollout exceeded progress deadline")
 				}
@@ -308,11 +311,11 @@ func (e *RestartEngine) Reconcile(ctx context.Context, im *api.RuntimeImage) err
 				}
 				continue
 			}
-			e.outcome(w, s, "Rolling", "RestartProgressing", "template barrier installed; observing workload controller")
+			e.outcome(w, s, "Rolling", "RestartProgressing", "template rollout trigger installed; observing workload controller")
 			continue
 		}
-		if s.Patched && !hasBarrier {
-			e.outcome(w, s, "Deferred", "RestartDeferred", "workload owner changed or removed the barrier after patching; it is not repeatedly restored")
+		if s.Patched && !hasTrigger {
+			e.outcome(w, s, "Deferred", "RestartDeferred", "workload owner changed or removed the rollout trigger after patching; it is not repeatedly restored")
 			continue
 		}
 		if !oldPods {
@@ -379,29 +382,29 @@ func (e *RestartEngine) Reconcile(ctx context.Context, im *api.RuntimeImage) err
 				continue
 			}
 		}
-		if value := fresh.template.Annotations[barrierKey]; value != "" {
-			b, err := barrierValue(value, im.Name, im.UID)
+		if value := fresh.template.Annotations[triggerKey]; value != "" {
+			b, err := rolloutValue(value, im.Name, im.UID)
 			if err != nil {
 				phase := "Failed"
 				if err.Error() == "RuntimeImageEpochMismatch" {
 					phase = "EpochMismatch"
 				}
-				e.outcome(w, s, phase, err.Error(), "barrier changed while reserving intent; owner acknowledgement required")
+				e.outcome(w, s, phase, err.Error(), "rollout trigger changed while reserving intent; owner acknowledgement required")
 				continue
 			}
 			if b.Generation > im.Status.Generation {
-				e.outcome(w, s, "Deferred", "RestartDeferred", "barrier advanced beyond this target; it is not lowered")
+				e.outcome(w, s, "Deferred", "RestartDeferred", "rollout trigger advanced beyond this target; it is not lowered")
 				continue
 			}
 			if b.Generation == im.Status.Generation {
 				s.Patched = true
 				s.WorkloadGeneration = fresh.object.GetGeneration()
 				if fresh.onDelete {
-					e.outcome(fresh, s, "NotApplicable", "RestartNotApplicable", "OnDelete requires manual replacement; concurrent barrier observed")
+					e.outcome(fresh, s, "NotApplicable", "RestartNotApplicable", "OnDelete requires manual replacement; concurrent rollout trigger observed")
 				} else if fresh.deferred != "" {
 					e.outcome(fresh, s, "Deferred", "RestartDeferred", fresh.deferred)
 				} else {
-					e.outcome(fresh, s, "Rolling", "RestartProgressing", "target barrier advanced concurrently; observing without another patch")
+					e.outcome(fresh, s, "Rolling", "RestartProgressing", "rollout trigger advanced concurrently; observing without another patch")
 				}
 				continue
 			}
@@ -416,8 +419,8 @@ func (e *RestartEngine) Reconcile(ctx context.Context, im *api.RuntimeImage) err
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		target, _ := json.Marshal(api.Barrier{ID: im.Name, InventoryUID: im.UID, Generation: im.Status.Generation})
-		patch, _ := json.Marshal(map[string]any{"metadata": map[string]any{"uid": s.UID, "resourceVersion": fresh.object.GetResourceVersion()}, "spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": map[string]string{barrierKey: string(target)}}}}})
+		target, _ := json.Marshal(api.RuntimeRollout{ID: im.Name, InventoryUID: im.UID, Generation: im.Status.Generation})
+		patch, _ := json.Marshal(map[string]any{"metadata": map[string]any{"uid": s.UID, "resourceVersion": fresh.object.GetResourceVersion()}, "spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": map[string]string{triggerKey: string(target)}}}}})
 		if err := e.Client.Patch(ctx, fresh.object, client.RawPatch(types.MergePatchType, patch)); err != nil {
 			e.outcome(w, s, "Pending", "RestartPatchFailed", err.Error())
 			continue
@@ -426,17 +429,17 @@ func (e *RestartEngine) Reconcile(ctx context.Context, im *api.RuntimeImage) err
 		if err != nil {
 			return err
 		}
-		if observed.template.Annotations[barrierKey] != string(target) {
-			return fmt.Errorf("restart barrier patch was not observed for %s/%s", s.Namespace, s.Name)
+		if observed.template.Annotations[triggerKey] != string(target) {
+			return fmt.Errorf("rollout trigger patch was not observed for %s/%s", s.Namespace, s.Name)
 		}
 		s.Patched = true
 		s.WorkloadGeneration = observed.object.GetGeneration()
 		if observed.onDelete {
-			e.outcome(observed, s, "NotApplicable", "RestartNotApplicable", "OnDelete requires manual pod replacement; barrier installed")
+			e.outcome(observed, s, "NotApplicable", "RestartNotApplicable", "OnDelete requires manual pod replacement; rollout trigger installed")
 		} else if observed.deferred != "" {
 			e.outcome(observed, s, "Deferred", "RestartDeferred", observed.deferred)
 		} else {
-			e.outcome(observed, s, "Rolling", "RestartProgressing", "template barrier installed; workload controller owns replacement")
+			e.outcome(observed, s, "Rolling", "RestartProgressing", "rollout trigger installed; the new revision is pinned to the latest generation and the workload controller owns replacement")
 		}
 		if err := e.persist(ctx, im); err != nil {
 			return err

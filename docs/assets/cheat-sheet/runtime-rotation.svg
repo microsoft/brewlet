@@ -1,7 +1,7 @@
 <!-- Copyright (c) Microsoft Corporation. Licensed under the MIT License. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="600" height="335" viewBox="0 0 600 335" role="img" aria-labelledby="title description">
   <title id="title">Runtime rotation preserves running tasks</title>
-  <desc id="description">A compatible RuntimeImage ID changes its approved source from digest A to digest B. Already running tasks keep their leased generation A until replaced. New tasks use generation B after it is installed and authorized. The application artifact and its dependencies under /app do not change.</desc>
+  <desc id="description">A compatible RuntimeImage ID changes its approved source from digest A to digest B. Existing workload revisions keep generation A, including for replacement and scale-out Pods, while the generation remains authorized. New revisions pin generation B after approval. Running tasks keep their leased generation until they exit. The application artifact and its dependencies under /app do not change.</desc>
   <style>
     text { font-family: "Segoe UI", Aptos, Calibri, sans-serif; fill: #2a1f18; }
     .heading { font-size: 25px; font-weight: 700; }
@@ -26,14 +26,14 @@
   <text class="card-title" x="395" y="123">digest B</text>
 
   <rect x="24" y="162" width="258" height="108" rx="10" fill="#fff" stroke="#326ce5" stroke-width="2"/>
-  <text class="eyebrow blue" x="42" y="188">ALREADY RUNNING</text>
+  <text class="eyebrow blue" x="42" y="188">EXISTING REVISIONS</text>
   <text class="card-title" x="42" y="215">Keep generation A</text>
-  <text class="body" x="42" y="242">until replaced</text>
+  <text class="body" x="42" y="242">incl. replacement + scale-out</text>
 
   <rect x="318" y="162" width="258" height="108" rx="10" fill="#fff" stroke="#6f4e37" stroke-width="2"/>
-  <text class="eyebrow brown" x="336" y="188">NEW TASKS</text>
-  <text class="card-title" x="336" y="215">Use generation B</text>
-  <text class="body" x="336" y="242">after B is installed</text>
+  <text class="eyebrow brown" x="336" y="188">NEW REVISIONS</text>
+  <text class="card-title" x="336" y="215">Pin generation B</text>
+  <text class="body" x="336" y="242">after approval</text>
 
   <text class="body" x="24" y="306">Same app artifact; /app dependencies stay unchanged.</text>
 </svg>

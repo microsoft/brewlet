@@ -34,8 +34,9 @@ Three consequences shape everything else in this guide:
   updated only by rebuilding and republishing the application. See
   [libraries provided by the runtime image](#libraries-provided-by-the-runtime-image).
 - **Runtime updates start new JVMs.** A runtime rotation never patches a running
-  process. New Pods start your unchanged artifact on the newer runtime image,
-  so the application must stay compatible with the Java feature release the
+  process. New workload revisions pin the newly approved generation, while
+  replacement and scale-out Pods of an existing revision keep its pinned
+  runtime. Keep the application compatible with the Java feature release the
   platform promises for that runtime ID.
 
 See the [architecture overview](concepts.md) and the
@@ -535,8 +536,9 @@ A runtime image does not have to be a stock JDK. A platform team can build a
 custom runtime that already contains libraries it wants to standardize and
 patch centrally, for example a JDBC driver, a security provider, a telemetry
 library or an internal client library. Applications then stop shipping those
-libraries, and a runtime rotation updates them across every application
-without rebuilding any of them.
+libraries, and a runtime rotation makes the updated versions available to new
+workload revisions without rebuilding application artifacts. Existing revisions
+keep their pinned generation until they are rolled out.
 
 Brewlet does not inspect or resolve these libraries. To Brewlet they are
 ordinary runtime files. The agreement about which libraries a runtime ID
@@ -891,9 +893,11 @@ Either side can own an agent. An application ships its own agent in `/app`
 (for example `/app/agents/opentelemetry-javaagent.jar`) and adds
 `-javaagent:/app/agents/opentelemetry-javaagent.jar` before `-jar`; it updates
 the agent by republishing. A platform team can instead put a standard agent in
-the runtime image, so a runtime rotation updates it; the application still
-names it explicitly with `-javaagent:` at the path the platform documents,
-because Brewlet adds no JVM options. See [instrumentation](instrumentation.md).
+the runtime image, so a runtime rotation makes the updated agent available to
+new workload revisions; existing revisions keep their pinned generation. The
+application still names it explicitly with `-javaagent:` at the path the
+platform documents, because Brewlet adds no JVM options. See
+[instrumentation](instrumentation.md).
 
 ### Native libraries and other platform-specific files
 

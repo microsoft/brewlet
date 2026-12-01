@@ -466,7 +466,9 @@ func (s *service) assemble(ctx context.Context, r *taskapi.CreateTaskRequest, sp
 	if err != nil {
 		return err
 	}
-	barrier, err := node.ParseBarrier(spec.Annotations[workload.RuntimeGenerationAnnotation(id)], id)
+	// Admission pins every managed Pod to one approved generation; the shim
+	// never chooses a generation on its own.
+	pin, err := node.ParsePin(spec.Annotations[workload.RuntimeGenerationAnnotation(id)], id)
 	if err != nil {
 		return err
 	}
@@ -487,10 +489,10 @@ func (s *service) assemble(ctx context.Context, r *taskapi.CreateTaskRequest, sp
 	store := node.NewStore(inventoryRoot)
 	if current, _, currentErr := store.Current(ctx, id); os.IsNotExist(currentErr) {
 		s.runtimeEvent(ctx, "RuntimeImageInstalling", r.ID, node.Metadata{ID: id})
-	} else if currentErr == nil && barrier != nil && current.Generation < barrier.Generation {
+	} else if currentErr == nil && current.Generation < pin.Generation {
 		s.runtimeEvent(ctx, "RuntimeImageUpdating", r.ID, current)
 	}
-	lease, root, err := store.ResolveTask(ctx, id, namespace, r.ID, barrier, 30*time.Second, mounts)
+	lease, root, err := store.ResolveTask(ctx, id, namespace, r.ID, &pin, 30*time.Second, mounts)
 	if err != nil {
 		return err
 	}

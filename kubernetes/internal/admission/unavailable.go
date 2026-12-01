@@ -3,8 +3,8 @@ package admission
 import "fmt"
 
 // InventoryUnavailable is an outage, not a determination that a requested ID
-// is unknown or incompatible. Pod transport is deliberately fail-open; trusted
-// local authorization, identity and barriers remain the execution boundary.
+// is unknown or incompatible. Brewlet Pods cannot be pinned without inventory,
+// so admission fails closed with a retryable error.
 type InventoryUnavailable struct{ Cause error }
 
 func (e *InventoryUnavailable) Error() string {

@@ -42,7 +42,10 @@ with `pr`, the real Python baseline (`harness.py --scenario pr`, verified with
 `qualify.py --verify-pr`): admission/startup, the `brewlet k8s profile` CLI
 (list, status, create, add-runtime, remove-runtime and delete against the live
 operator and admission webhook), execution, rotations,
-observability, operator restart, protected CRI identity and normal cleanup.
+observability, operator restart, protected CRI identity and normal cleanup. It
+also checks API-server pin-policy enforcement and a real Deployment revision
+across runtime rotation, Pod replacement, forward rollout and undo to the
+retained ReplicaSet with its original generation pin.
 Python is the only qualification fixture; PR, full and promotion validation
 never build or install the Java, Node.js, .NET or PHP toolchains. The receipt
 records `selectedLanguages` and a gap for the node-wide fallback fence against
@@ -241,11 +244,12 @@ Repeat with `node`, `dotnet` or `php`, after the previous environment is cleaned
 This fixture selector belongs only to the local driver, not Brewlet's generic
 CLI or runtime selection. The runtime-only scenario still requires actual
 TLS delivery, first-use installation, launch/exec/probes, identity and mount
-checks, invalid/epoch/future barriers, real vendor rotation without app
-rebuilding, event/metric joins and production lease/root/claim cleanup.
+checks, admission pin replacement, missing/invalid/epoch/future pins, real
+vendor rotation without app rebuilding, event/metric joins and production
+lease/root/claim cleanup.
 Bound-Pod probes also reject duplicate generation and ID members with
 `InvalidRuntimeGeneration`; successful execution under last-value-wins JSON
-is not accepted as barrier conformance.
+is not accepted as pin conformance.
 It explicitly omits controller/provider cases and the complete-suite callbacks;
 results preserve those omissions. A runtime-only scenario requires an explicit
 fixture and pinned-case omission and cannot silently replace complete coverage.
@@ -297,7 +301,7 @@ cold OnDemand node. A registry proxy preserves TLS verification and registry
 authentication while withholding one fresh runtime layer. Cordoning the old
 host makes native restart-created Pods land on the cold worker. The case holds
 that real transfer beyond a 60-second workload deadline (longer than the shim's
-30-second Create wait), requires Pod UID/node/barrier installation diagnostics
+30-second Create wait), requires Pod UID/node/pinned-generation installation diagnostics
 and concurrency-slot release, then releases the transfer and requires actual
 latest-generation execution without another template patch. Neither protected
 runtime records nor clocks are edited. This is not alternate-architecture or
@@ -561,19 +565,28 @@ The default run fails on any missing protocol, reason, transition or evidence:
 * The Python fixture rotates its approved source without republishing application
   bytes. The old Pod UID/container ID and durable runtime lease stay unchanged,
   old HTTP and exec retain the old Env, an exec spans the rotation, and the
-  old root survives. A new Pod carries an epoch/generation barrier and executes
-  the new approved runtime, with the exact same application image digest.
+  old root survives. A new Pod is pinned by admission to the rotated
+  epoch/generation/digest and executes the new approved runtime, with the
+  exact same application image digest.
+* A server-side dry-run create of a standalone Pod carrying a user-supplied
+  pin is admitted with that pin replaced by the latest approved generation.
+* With the private admission Deployment unavailable and the NodeProfile webhook
+  configured to fail open, server-side dry runs verify that `RuntimeImage`
+  creates, generation-revocation updates and deletes, and Brewlet Pod creates
+  fail closed. An ordinary Pod and a NodeProfile dry run remain admissible;
+  admission and the original NodeProfile failure policy are restored afterward.
 * With mutation bypassed **only for the invocation workload namespace**,
-  already-bound non-root pods reach the real shim and must fail on malformed,
-  wrong-epoch and future-generation barriers with exact reason codes.
+  already-bound non-root pods reach the real shim and must fail on missing,
+  malformed, wrong-epoch and future-generation pins with exact reason codes.
   Separate already-bound root and privilege-escalation requests also bypass
   admission and must fail at the shim, not merely at the webhook.
 * The immutable-filesystem companion proves actual EROFS on runtime-provided,
   mode-1777 `/tmp` and packaged `/app`, with writable explicit application
   storage in both the initial process and Exec. Admission must default a
-  read-only root and reject writable roots and runtime overlays. With the
-  invocation's admission Deployment stopped, already-bound Pods must be
-  rejected independently by the shim. Admission is restored before cleanup.
+  read-only root and reject writable roots and runtime overlays. With mutation
+  bypassed only for the invocation workload namespace, already-bound Pods
+  carrying an explicit valid generation pin must be rejected independently by
+  the shim. The webhook configuration is restored before cleanup.
 * The accounting container also has an enforced read-only root. It writes first
   16 MiB, then a total of 80 MiB into an explicit disk-backed `emptyDir` beneath
   `/app`. Actual CRI ContainerStats measure its root separately; kubelet
@@ -604,11 +617,15 @@ The default run fails on any missing protocol, reason, transition or evidence:
   claim-release update; synthetic Node API tests are not replacement-host proof.
 * A real TLS Kubernetes admission interceptor refuses node label
   removal/value-change. Entries are first switched to Eager, since OnDemand
-  pins are unsupported. Refusing both withdrawal and taint changes must leave
-  inventory deletion blocked and explicitly diagnosed. Permitting only the
-  taint must result in a read-back-confirmed node-wide fence with the pinned
-  label retained. Other IDs cannot newly schedule; existing tasks and leases
-  survive; a bound, admission-bypassing revoked start must fail closed.
+  pins are unsupported. The API server must first reject RuntimeImage deletion
+  while workload revisions or Pods still pin its generation. After the Python
+  pin-owning workloads drain, refusing both node-label withdrawal and taint
+  changes must leave deletion blocked and explicitly diagnosed. Permitting only
+  the taint must result in a read-back-confirmed node-wide fence with the pinned
+  label retained. Other IDs cannot newly schedule; any still-running workloads
+  and leases survive; a bound, admission-bypassing Pod with an explicit pin must
+  fail to start after the runtime ID is revoked during deletion. This probe
+  checks ID-level revocation, not a generation listed in `spec.revokedGenerations`.
 * Production profile deletion must retain roots, finalizers and the UID claim
   while actual workloads are active. Only after owned pods drain may root,
   finalizer and claim cleanup complete. No fake receipt, forced finalizer
@@ -616,7 +633,7 @@ The default run fails on any missing protocol, reason, transition or evidence:
 
 The interceptor is part of the default suite, not a mocked API decision. For
 initial debugging only, `--without-pinned-scenarios` selects the positive/
-barrier/cleanup subset and explicitly records the omitted cases as gaps.
+pin/cleanup subset and explicitly records the omitted cases as gaps.
 There are no silent skips. `--timeout 600` is the default per-assertion deadline
 (range 30–1800 seconds); individual builds and commands also have bounds.
 

@@ -365,11 +365,11 @@ func workloadAction(w k8sWorkload, s restartSettings) (bool, string) {
 	}
 	switch {
 	case w.onDelete:
-		return true, "RestartNotApplicable: OnDelete strategy; barrier applied, manual pod replacement required"
+		return true, "RestartNotApplicable: OnDelete strategy; rollout trigger applied, manual pod replacement required"
 	case w.deferred != "":
 		return true, "RestartDeferred: " + w.deferred
 	}
-	return true, "rolling restart: operator advances a runtime-generation.brewlet.sh/<id> barrier; the controller rolls per its update strategy"
+	return true, "rolling restart: operator sets a runtime-rollout.brewlet.sh/<id> template trigger; new Pods pin the latest generation as the controller rolls per its update strategy"
 }
 
 func containsString(xs []string, x string) bool {

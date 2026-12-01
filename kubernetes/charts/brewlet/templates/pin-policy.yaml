@@ -1,0 +1,107 @@
+{{- $admission := printf "system:serviceaccount:%s:brewlet-admission" .Release.Namespace }}
+# Runtime generation pins (§7.3) are written only by Brewlet admission: on a
+# workload revision the first time one of its Pods is admitted, and on each Pod
+# at creation. Nobody else may set or change them, and Pod pins are immutable.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Name }}-brewlet-runtime-pins
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE]
+        resources: [pods]
+      - apiGroups: [apps]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [replicasets, controllerrevisions, deployments, statefulsets, daemonsets]
+      - apiGroups: [batch]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [jobs, cronjobs]
+  variables:
+    - name: admission
+      expression: request.userInfo.username == {{ $admission | quote }}
+    - name: prefix
+      expression: "'runtime-generation.brewlet.sh/'"
+    - name: ownerPrefix
+      expression: "'runtime-owner.brewlet.sh/'"
+    - name: deployment
+      expression: "request.resource.group == 'apps' && request.resource.resource == 'deployments'"
+    - name: oldAnnotations
+      expression: "oldObject != null && has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+    - name: newAnnotations
+      expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
+    - name: controllers
+      expression: "has(object.metadata.ownerReferences) ? object.metadata.ownerReferences.filter(o, has(o.controller) && o.controller) : []"
+    - name: ownerUID
+      expression: "request.resource.resource != 'jobs' && size(variables.controllers) == 1 ? variables.controllers[0].uid : object.metadata.uid"
+  validations:
+    # Even admission cannot rewrite or remove a generation pin. Deployments
+    # never retain revision metadata, including annotations stored before this policy.
+    - expression: >-
+        variables.deployment ?
+        variables.newAnnotations.all(k, !k.startsWith(variables.prefix) && !k.startsWith(variables.ownerPrefix)) :
+        variables.oldAnnotations.all(k, !k.startsWith(variables.prefix) ||
+          (k in variables.newAnnotations && variables.newAnnotations[k] == variables.oldAnnotations[k]))
+      reason: Forbidden
+      message: runtime generation pins are immutable; Deployments must not retain revision pins or owner bindings
+    - expression: >-
+        variables.admission || variables.deployment ||
+        variables.newAnnotations.all(k, !(k.startsWith(variables.prefix) || k.startsWith(variables.ownerPrefix)) ||
+          (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k])) &&
+        variables.oldAnnotations.all(k, !(k.startsWith(variables.prefix) || k.startsWith(variables.ownerPrefix)) || k in variables.newAnnotations)
+      reason: Forbidden
+      message: runtime generation pins and owner bindings are written only by Brewlet admission
+    # Admission can add pins and rebind ownership only on existing revisions,
+    # without changing their executable content or other metadata.
+    - expression: >-
+        !variables.admission || (request.operation == 'UPDATE' &&
+        (!has(request.subResource) || request.subResource == '') &&
+        ((request.resource.group == 'apps' && request.resource.resource in ['replicasets', 'controllerrevisions']) ||
+          (request.resource.group == 'batch' && request.resource.resource == 'jobs')) &&
+        variables.oldAnnotations.all(k, k in variables.newAnnotations && (variables.newAnnotations[k] == variables.oldAnnotations[k] || k.startsWith(variables.ownerPrefix))) &&
+        variables.newAnnotations.all(k, k in variables.oldAnnotations || k.startsWith(variables.prefix) || k.startsWith(variables.ownerPrefix)))
+      reason: Forbidden
+      message: brewlet-admission may only add pins or rebind owners on existing workload revisions
+    - expression: >-
+        !variables.admission || (
+        variables.newAnnotations.all(k, !k.startsWith(variables.ownerPrefix) ||
+          (((k in variables.oldAnnotations && variables.newAnnotations[k] == variables.oldAnnotations[k]) ||
+            variables.newAnnotations[k] == variables.ownerUID) &&
+           variables.prefix + k.substring(size(variables.ownerPrefix)) in variables.newAnnotations)) &&
+        variables.newAnnotations.all(k, !k.startsWith(variables.prefix) ||
+          (variables.ownerPrefix + k.substring(size(variables.prefix)) in variables.newAnnotations &&
+           (k in variables.oldAnnotations ||
+            variables.newAnnotations[variables.ownerPrefix + k.substring(size(variables.prefix))] == variables.ownerUID))))
+      reason: Forbidden
+      message: runtime owner bindings must match the current revision owner and have a matching generation pin
+    - expression: >-
+        !variables.admission || (
+        has(dyn(object).spec) == has(dyn(oldObject).spec) && (!has(dyn(object).spec) || dyn(object).spec == dyn(oldObject).spec) &&
+        has(dyn(object).data) == has(dyn(oldObject).data) && (!has(dyn(object).data) || dyn(object).data == dyn(oldObject).data) &&
+        has(dyn(object).revision) == has(dyn(oldObject).revision) && (!has(dyn(object).revision) || dyn(object).revision == dyn(oldObject).revision) &&
+        has(dyn(object).status) == has(dyn(oldObject).status) && (!has(dyn(object).status) || dyn(object).status == dyn(oldObject).status))
+      reason: Forbidden
+      message: brewlet-admission cannot change workload content or status
+    - expression: >-
+        !variables.admission || (
+        has(object.metadata.generation) == has(oldObject.metadata.generation) && (!has(object.metadata.generation) || object.metadata.generation == oldObject.metadata.generation) &&
+        has(object.metadata.deletionTimestamp) == has(oldObject.metadata.deletionTimestamp) && (!has(object.metadata.deletionTimestamp) || object.metadata.deletionTimestamp == oldObject.metadata.deletionTimestamp) &&
+        has(object.metadata.deletionGracePeriodSeconds) == has(oldObject.metadata.deletionGracePeriodSeconds) && (!has(object.metadata.deletionGracePeriodSeconds) || object.metadata.deletionGracePeriodSeconds == oldObject.metadata.deletionGracePeriodSeconds) &&
+        has(object.metadata.labels) == has(oldObject.metadata.labels) && (!has(object.metadata.labels) || object.metadata.labels == oldObject.metadata.labels) &&
+        has(object.metadata.ownerReferences) == has(oldObject.metadata.ownerReferences) && (!has(object.metadata.ownerReferences) || object.metadata.ownerReferences == oldObject.metadata.ownerReferences) &&
+        has(object.metadata.finalizers) == has(oldObject.metadata.finalizers) && (!has(object.metadata.finalizers) || object.metadata.finalizers == oldObject.metadata.finalizers))
+      reason: Forbidden
+      message: brewlet-admission cannot change workload metadata other than runtime pins and owner bindings
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Name }}-brewlet-runtime-pins
+spec:
+  policyName: {{ .Release.Name }}-brewlet-runtime-pins
+  validationActions: [Deny]

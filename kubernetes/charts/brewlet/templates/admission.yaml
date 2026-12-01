@@ -1,4 +1,3 @@
-{{- if .Values.admission.enabled }}
 {{- $ca := genCA "brewlet-admission-ca" 365 }}
 {{- $dns := printf "brewlet-admission.%s.svc" .Release.Namespace }}
 {{- $cert := genSignedCert $dns nil (list $dns (printf "%s.cluster.local" $dns)) 365 $ca }}
@@ -27,6 +26,18 @@ rules:
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get, list, watch]
+  # Admission reads sibling revisions for closed-runtime decisions and
+  # persists generation pins on revisions (§7.3); RuntimeImage revocation and
+  # deletion are refused while revisions or live Pods still pin generations (§7.1).
+  - apiGroups: [apps]
+    resources: [replicasets, controllerrevisions]
+    verbs: [get, list, patch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, patch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -97,9 +108,14 @@ metadata: {name: {{ .Release.Name }}-brewlet-pods}
 webhooks:
   - name: pods.brewlet.sh
     admissionReviewVersions: [v1]
-    sideEffects: None
-    failurePolicy: Ignore
+    # Admission persists the runtime generation pin on the workload revision,
+    # and a Brewlet Pod cannot start without one: fail closed.
+    sideEffects: NoneOnDryRun
+    failurePolicy: Fail
     reinvocationPolicy: IfNeeded
+    matchConditions:
+      - name: brewlet-runtime-class
+        expression: has(object.spec.runtimeClassName) && object.spec.runtimeClassName == 'brewlet'
     timeoutSeconds: 5
     clientConfig:
       caBundle: {{ $bundle }}
@@ -113,6 +129,25 @@ webhooks:
         apiGroups: [""]
         apiVersions: [v1]
         resources: [pods/ephemeralcontainers]
+  - name: deployment-pins.brewlet.sh
+    admissionReviewVersions: [v1]
+    # `kubectl rollout undo` copies ReplicaSet pins onto the Deployment; drop
+    # them before the immutable-pin policy sees the update. Called only when
+    # such an annotation is present.
+    sideEffects: None
+    failurePolicy: Fail
+    matchConditions:
+      - name: runtime-generation-pin
+        expression: has(object.metadata.annotations) && object.metadata.annotations.exists(k, k.startsWith('runtime-generation.brewlet.sh/') || k.startsWith('runtime-owner.brewlet.sh/'))
+    timeoutSeconds: 5
+    clientConfig:
+      caBundle: {{ $bundle }}
+      service: {name: brewlet-admission, namespace: {{ .Release.Namespace }}, path: /mutate-deployments}
+    rules:
+      - operations: [CREATE, UPDATE]
+        apiGroups: [apps]
+        apiVersions: [v1]
+        resources: [deployments]
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingWebhookConfiguration
@@ -134,13 +169,14 @@ webhooks:
   - name: runtimeimages.brewlet.sh
     admissionReviewVersions: [v1]
     sideEffects: None
-    failurePolicy: {{ .Values.admission.nodeProfileFailurePolicy }}
+    # Reference checks must run before revocation or deletion is accepted.
+    failurePolicy: Fail
     timeoutSeconds: 5
     clientConfig:
       caBundle: {{ $bundle }}
       service: {name: brewlet-admission, namespace: {{ .Release.Namespace }}, path: /validate-runtimeimages}
     rules:
-      - operations: [CREATE, UPDATE]
+      - operations: [CREATE, UPDATE, DELETE]
         apiGroups: [node.brewlet.sh]
         apiVersions: [v1alpha1]
         resources: [runtimeimages]
@@ -157,4 +193,3 @@ webhooks:
         apiGroups: [node.brewlet.sh]
         apiVersions: [v1alpha1]
         resources: [noderetirementevidences]
-{{- end }}

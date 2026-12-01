@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -75,5 +76,47 @@ func TestUnknownIDDoesNotWithholdValidInventoryWorkerOrBaselineObservation(t *te
 	_ = r.Get(ctx, client.ObjectKeyFromObject(p), p)
 	if p.Status.ReadyNodes != 0 {
 		t.Fatal("approved Eager readiness gate was weakened")
+	}
+}
+
+func TestRevokedEagerTargetDoesNotWithholdNodeReadiness(t *testing.T) {
+	r, p, n := profileFixture(t)
+	ctx := context.Background()
+	if err := r.Get(ctx, client.ObjectKeyFromObject(p), p); err != nil {
+		t.Fatal(err)
+	}
+	p.Spec.RuntimeImages = []api.RuntimeEntry{{ID: "python-3.12", Install: "Eager"}, {ID: "legacy", Install: "Eager"}}
+	if err := r.Update(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"python-3.12", "legacy"} {
+		digest := "sha256:" + strings.Repeat("a", 64)
+		source := "registry.example.com/runtime@" + digest
+		im := &api.RuntimeImage{ObjectMeta: metav1.ObjectMeta{Name: id, UID: "runtime-" + types.UID(id), Generation: 1}, Spec: api.RuntimeImageSpec{Source: api.Source{Image: source}, User: api.User{UID: 1000, GID: 1000}}, Status: api.RuntimeImageStatus{Generation: 1, Digest: digest, SourceImage: source, History: []api.GenerationRecord{{Generation: 1, Digest: digest, SourceImage: source}}, Conditions: []metav1.Condition{{Type: "Approved", Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
+		if id == "legacy" {
+			im.Spec.RevokedGenerations = []int64{1}
+		}
+		if err := r.Create(ctx, im); err != nil {
+			t.Fatal(err)
+		}
+	}
+	advance(t, r, p, 6)
+	if err := r.Get(ctx, client.ObjectKeyFromObject(n), n); err != nil {
+		t.Fatal(err)
+	}
+	n.Spec.Taints = nil
+	n.Labels["brewlet.sh/runtime.python-3.12"] = "ready"
+	n.Labels["brewlet.sh/runtime.legacy"] = "failed"
+	if err := r.Update(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
+	if err := r.Status().Update(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	advance(t, r, p, 1)
+	_ = r.Get(ctx, client.ObjectKeyFromObject(p), p)
+	if p.Status.ReadyNodes != 1 {
+		t.Fatal("revoked Eager target withheld readiness for other runtimes")
 	}
 }

@@ -83,11 +83,16 @@ func (w *Worker) recoveryPlan(ctx context.Context, s *control.Snapshot) (recover
 			}
 			id := strings.TrimPrefix(key, "brewlet.sh/runtime.")
 			entry, offered := entries[id]
-			if node.ValidateID(id) != nil || !offered || (value != "ready" && value != "available") || (entry.Mode() == "Eager" && value != "ready") {
+			if node.ValidateID(id) != nil || !offered || (value != "ready" && value != "available") {
 				return p, fmt.Errorf("node-advertisement-failed: invalid/nonoffered retained capability %s=%s; correct pool labels", key, value)
 			}
-			if _, err := w.runtime(ctx, id); err != nil {
+			r, err := w.runtime(ctx, id)
+			if err != nil {
 				return p, fmt.Errorf("node-advertisement-failed: retained capability %s is not currently authorized: %w", key, err)
+			}
+			// An Eager runtime is only cold when its target is revoked.
+			if entry.Mode() == "Eager" && value != "ready" && !r.GenerationRevoked(r.Status.Generation) {
+				return p, fmt.Errorf("node-advertisement-failed: invalid/nonoffered retained capability %s=%s; correct pool labels", key, value)
 			}
 		}
 	}
@@ -179,6 +184,32 @@ func (w *Worker) validatePublication(ctx context.Context, s *control.Snapshot, i
 			return p, err
 		}
 		state, exists := inventory[id]
+		if r.GenerationRevoked(r.Status.Generation) {
+			a, authorized := byID[id]
+			if !exists || !authorized || state.Generation != r.Status.Generation || state.Digest != r.Status.Digest ||
+				state.InventoryUID != r.UID || state.Install != entry.Mode() || a.ID != id || a.ProfileUID != string(w.Authority.ProfileUID) ||
+				a.ProfileGeneration != w.Authority.Generation || a.InventoryUID != string(r.UID) ||
+				a.Generation != r.Status.Generation || a.Digest != r.Status.Digest ||
+				a.Revoked || !time.Now().Before(a.ExpiresAt) || a.Install != entry.Mode() ||
+				a.State != state.State || !a.GenerationRevoked(r.Status.Generation) {
+				return p, fmt.Errorf("node-advertisement-failed: revoked runtime target is not fenced for %s", id)
+			}
+			hasHistorical := false
+			for _, generation := range a.Generations {
+				if !a.GenerationRevoked(generation.Generation) {
+					hasHistorical = true
+					break
+				}
+			}
+			if state.State == "available" {
+				if state.Installed || !hasHistorical {
+					return p, fmt.Errorf("node-advertisement-failed: revoked runtime %s has no usable historical generation", id)
+				}
+			} else if state.State != "failed" || state.Installed || hasHistorical {
+				return p, fmt.Errorf("node-advertisement-failed: invalid revoked runtime state for %s", id)
+			}
+			continue
+		}
 		if !exists || state.Install != entry.Mode() || (state.State != "ready" && state.State != "available") {
 			return p, fmt.Errorf("node-advertisement-failed: approved runtime %s lacks valid proposed state", id)
 		}

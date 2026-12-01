@@ -69,6 +69,35 @@ func TestMonotonicGenerationsAndRestartRecovery(t *testing.T) {
 		t.Fatal("bypassed immutable user update approved")
 	}
 }
+func TestApprovalRevisionReapprovesRevokedDigestAsNewGeneration(t *testing.T) {
+	r, im := runtimeFixture(t)
+	ctx := context.Background()
+	req := ctrl.Request{NamespacedName: client.ObjectKey{Name: im.Name}}
+	for range 2 {
+		if _, err := r.Reconcile(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = r.Get(ctx, req.NamespacedName, im)
+	im.Spec.RevokedGenerations = []int64{1}
+	im.Spec.ApprovalRevision = 1
+	im.Generation++
+	if err := r.Update(ctx, im); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := r.Reconcile(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = r.Get(ctx, req.NamespacedName, im)
+	if im.Status.Generation != 2 || !im.GenerationRevoked(1) || im.GenerationRevoked(2) {
+		t.Fatalf("reapproval did not allocate a fresh unrevoked generation: %+v", im.Status.History)
+	}
+	if g, ok := im.LatestGeneration(); !ok || g.Generation != 2 || g.Digest != im.Status.Digest {
+		t.Fatalf("latest generation = %+v %v", g, ok)
+	}
+}
 func TestExplicitRevocationNotOverwritten(t *testing.T) {
 	r, im := runtimeFixture(t)
 	ctx := context.Background()

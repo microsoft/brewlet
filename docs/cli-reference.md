@@ -141,7 +141,7 @@ may appear before or after the subcommand. `-o` is shorthand for `--output`.
 | `runtime status ID [--output table\|json\|yaml]` | Conditions, rotation progress, restart summary, nodes, pods and lease bindings. |
 | `runtime add ID --image REF [--profile P ...] [--install Eager\|OnDemand] [--idle-ttl DURATION]` | Resolve tag to digest, check platforms and golden-image rules, create the RuntimeImage and place it in profiles. Also accepts `--platform`, `--volume-mount-path`, `--uid`, `--gid`, `--description`, `--ecosystem`, `--abi`, `--skip-image-checks` and `--insecure`. |
 | `runtime rotate ID --image REF [--yes]` | Show affected nodes, workloads and pods, then patch `spec.source.image`. |
-| `runtime remove ID [--force --yes]` | Refuse while referenced; `--force` removes profile entries and deletes the RuntimeImage. |
+| `runtime remove ID [--force --yes]` | Refuse while referenced; `--force` removes profile entries and deletes the RuntimeImage. Always refuses while a revision or Pod pins one of its generations. |
 | `profile list [--output table\|wide\|json\|yaml]` | NodeProfiles with pool, runtimes, ready/assigned nodes and age. |
 | `profile status NAME [--output table\|json\|yaml]` | Pool, rollout, conditions, runtimes with approval state, and the nodes the profile targets. |
 | `profile create NAME (--pool POOL ... \| --all-nodes) --runtime ID[:INSTALL[:IDLE-TTL]] ...` | Create a NodeProfile. Also accepts `--pool-key`, `--include-control-plane`, `--toleration KEY[=VALUE][:EFFECT]`, `--max-unavailable` and `--containerd-restart validated\|none`. |

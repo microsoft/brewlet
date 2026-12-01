@@ -242,7 +242,8 @@ class EpochTests(unittest.TestCase):
         old = identity()
         new = dict(old, inventoryUID="inventory-new", generation=1)
         self.assertEqual(l.recreated(old, new),
-                         {"id": RUNTIME, "inventoryUID": "inventory-old", "generation": 9})
+                         {"id": RUNTIME, "inventoryUID": "inventory-old", "generation": 9,
+                          "digest": "sha256:" + "b" * 64})
         for bad in (dict(new, inventoryUID="inventory-old"), dict(new, generation=2),
                     dict(new, id=l.fixture_id(RUN, "cold"))):
             with self.subTest(bad=bad), self.assertRaises(Failure):

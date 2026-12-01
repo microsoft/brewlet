@@ -14,7 +14,7 @@ conditions and events before changing anything.
 | Root or privilege rejection | Effective Pod/container securityContext. | Use nonzero UID/GID, no capabilities and no privilege escalation. |
 | ImagePull failure | Application registry identity, imagePullSecrets, CA and digest. | Fix kubelet application access separately from runtime-source access. |
 | Expired, revoked or epoch-mismatched authority | RuntimeImage, current Node/profile UID and worker authority. | Restore valid approval/ownership or complete normal drain; labels alone cannot authorize starts. |
-| New runtime is current, old process still runs | Actual container binding and controller rollout status. | This is expected until the application rolls. Check opt-in/barriers if restart coordination was requested. |
+| New runtime is current, old process still runs | Actual container binding and controller rollout status. | This is expected until the application rolls. Check opt-in and rollout triggers if restart coordination was requested. |
 | Deferred rollout | Controller strategy, paused/partitioned state, excluded node and failed replacement Pod. | Resolve the specific blocker; do not equate a template patch with completion. |
 | Cleanup/uninstall remains blocked | Original targets, leases, tasks/Exec/mounts, worker teardown and provider pins. | Remove real blockers and retry normal cleanup; never remove finalizers to claim success. |
 
@@ -68,4 +68,4 @@ does not guarantee that an old `kubectl exec` stream reconnects.
 Preserve diagnostics, the Brewlet version (`brewlet version`) and original identities. Use
 [safe removal/recovery](uninstallation.md) and the
 [verified scenario boundaries](verification.md). Do not manually rewrite
-authorization, clocks, claims, generation barriers or cleanup receipts.
+authorization, clocks, claims, generation pins or cleanup receipts.

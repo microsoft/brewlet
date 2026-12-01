@@ -43,12 +43,60 @@ type Compatibility struct {
 	Ecosystem string `json:"ecosystem,omitempty"`
 	ABI       string `json:"abi,omitempty"`
 }
+
+type RuntimeAdmission string
+
+const (
+	RuntimeAdmissionOpen   RuntimeAdmission = "Open"
+	RuntimeAdmissionClosed RuntimeAdmission = "Closed"
+)
+
 type RuntimeImageSpec struct {
-	Source           Source        `json:"source"`
-	Description      string        `json:"description,omitempty"`
-	User             User          `json:"user"`
-	Compatibility    Compatibility `json:"compatibility,omitempty"`
-	VolumeMountPaths []string      `json:"volumeMountPaths,omitempty"`
+	Source           Source           `json:"source"`
+	Description      string           `json:"description,omitempty"`
+	User             User             `json:"user"`
+	Compatibility    Compatibility    `json:"compatibility,omitempty"`
+	VolumeMountPaths []string         `json:"volumeMountPaths,omitempty"`
+	Admission        RuntimeAdmission `json:"admission,omitempty"`
+	// RevokedGenerations permanently revokes individual generations of this
+	// inventory epoch. It is append-only; approving the same source again
+	// allocates a new generation instead of restoring a revoked one.
+	RevokedGenerations []int64 `json:"revokedGenerations,omitempty"`
+	// ApprovalRevision only increases. Changing it approves spec.source again
+	// as a new generation, the roll-forward path after revoking a generation
+	// whose digest remains trusted.
+	ApprovalRevision int64 `json:"approvalRevision,omitempty"`
+}
+
+// MaxGenerationHistory is the minimum recent generation window retained in
+// status.history. Older generations referenced by retained workload revisions
+// are kept as well.
+const MaxGenerationHistory = 32
+
+// GenerationRecord is one approved generation of the current inventory epoch.
+type GenerationRecord struct {
+	Generation  int64        `json:"generation"`
+	Digest      string       `json:"digest"`
+	SourceImage string       `json:"sourceImage"`
+	Revoked     bool         `json:"revoked,omitempty"`
+	RevokedAt   *metav1.Time `json:"revokedAt,omitempty"`
+}
+
+// RollbackTarget reports a retained workload revision whose pinned runtime
+// generation can no longer start, so rolling back to it would fail.
+type RollbackTarget struct {
+	Kind       string    `json:"kind"`
+	Name       string    `json:"name"`
+	Namespace  string    `json:"namespace"`
+	UID        types.UID `json:"uid"`
+	Workload   string    `json:"workload,omitempty"`
+	Generation int64     `json:"generation"`
+	Reason     string    `json:"reason"`
+}
+
+type RollbackTargetCount struct {
+	Reason string `json:"reason"`
+	Count  int32  `json:"count"`
 }
 type RotationNode struct {
 	Name               string       `json:"name"`
@@ -82,7 +130,54 @@ type RuntimeImageStatus struct {
 	// inventory epoch each owning workload's running containers were last
 	// observed bound to. It is diagnostic evidence, never cleanup authority.
 	WorkloadGenerations []WorkloadGeneration `json:"workloadGenerations,omitempty"`
+	// History lists approved generations of this epoch, newest last.
+	History []GenerationRecord `json:"history,omitempty"`
+	// UnavailableRollbackTargets lists retained workload revisions pinned to a
+	// revoked or unavailable generation. The list is bounded; counts cover all
+	// targets when UnavailableRollbackTargetsTruncated is true.
+	UnavailableRollbackTargets          []RollbackTarget      `json:"unavailableRollbackTargets,omitempty"`
+	UnavailableRollbackTargetCounts     []RollbackTargetCount `json:"unavailableRollbackTargetCounts,omitempty"`
+	UnavailableRollbackTargetsTruncated bool                  `json:"unavailableRollbackTargetsTruncated,omitempty"`
 }
+
+// GenerationRecord returns the approved record for generation.
+func (r *RuntimeImage) GenerationRecord(generation int64) (GenerationRecord, bool) {
+	for _, g := range r.Status.History {
+		if g.Generation == generation {
+			return g, true
+		}
+	}
+	return GenerationRecord{}, false
+}
+
+// GenerationRevoked reports whether generation is permanently revoked.
+func (r *RuntimeImage) GenerationRevoked(generation int64) bool {
+	for _, g := range r.Spec.RevokedGenerations {
+		if g == generation {
+			return true
+		}
+	}
+	g, ok := r.GenerationRecord(generation)
+	return ok && g.Revoked
+}
+
+// LatestGeneration returns the newest retained, non-revoked generation.
+func (r *RuntimeImage) LatestGeneration() (GenerationRecord, bool) {
+	for i := len(r.Status.History) - 1; i >= 0; i-- {
+		if g := r.Status.History[i]; !r.GenerationRevoked(g.Generation) {
+			return g, true
+		}
+	}
+	return GenerationRecord{}, false
+}
+
+// ApprovedTargetGeneration returns the current target only when it is retained
+// and not revoked. New revisions must not fall back to an older generation.
+func (r *RuntimeImage) ApprovedTargetGeneration() (GenerationRecord, bool) {
+	g, ok := r.GenerationRecord(r.Status.Generation)
+	return g, ok && g.Digest == r.Status.Digest && !r.GenerationRevoked(g.Generation)
+}
+
 type WorkloadGenerationCount struct {
 	Generation int64  `json:"generation"`
 	Digest     string `json:"digest"`
@@ -138,12 +233,12 @@ type InventoryTarget struct {
 	EvidenceUID        types.UID `json:"evidenceUID,omitempty"`
 }
 type RestartBlockedPod struct {
-	Name              string    `json:"name"`
-	Namespace         string    `json:"namespace"`
-	UID               types.UID `json:"uid"`
-	Node              string    `json:"node,omitempty"`
-	Reason            string    `json:"reason"`
-	MinimumGeneration int64     `json:"minimumGeneration"`
+	Name             string    `json:"name"`
+	Namespace        string    `json:"namespace"`
+	UID              types.UID `json:"uid"`
+	Node             string    `json:"node,omitempty"`
+	Reason           string    `json:"reason"`
+	PinnedGeneration int64     `json:"pinnedGeneration,omitempty"`
 }
 type WorkloadRestart struct {
 	ObservedPodUIDs    []types.UID         `json:"observedPodUIDs,omitempty"`
@@ -309,7 +404,19 @@ type NodeRuntime struct {
 	Cmd                  []string  `json:"cmd,omitempty"`
 	ExecutionConfigKnown bool      `json:"executionConfigKnown,omitempty"`
 }
-type Barrier struct {
+
+// Pin is the exact runtime generation recorded on a workload revision and its
+// Pods.
+type Pin struct {
+	ID           string    `json:"id"`
+	InventoryUID types.UID `json:"inventoryUID"`
+	Generation   int64     `json:"generation"`
+	Digest       string    `json:"digest"`
+}
+
+// RuntimeRollout is the pod-template annotation that requests a new workload
+// revision for a runtime update. It never pins a generation itself.
+type RuntimeRollout struct {
 	ID           string    `json:"id"`
 	InventoryUID types.UID `json:"inventoryUID"`
 	Generation   int64     `json:"generation"`

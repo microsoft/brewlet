@@ -117,48 +117,54 @@ func TestRuntimePATH(t *testing.T) {
 		t.Fatal("duplicate PATH")
 	}
 }
-func TestBarrier(t *testing.T) {
-	for _, raw := range []string{`{}`, `{"id":"other","inventoryUID":"x","generation":1}`, `{"id":"x","inventoryUID":"x","generation":0}`, `{"id":"x","inventoryUID":"x","generation":1,"unknown":true}`, `{"id":"x","inventoryUID":"x","generation":1} {}`} {
-		if _, err := ParseBarrier(raw, "x"); reason(err) != "InvalidRuntimeGeneration" {
+
+const pinDigest = `"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`
+
+func TestPin(t *testing.T) {
+	if _, err := ParsePin("", "x"); reason(err) != "RuntimeGenerationPinMissing" {
+		t.Fatal("missing pin accepted", err)
+	}
+	for _, raw := range []string{`{}`, `{"id":"other","inventoryUID":"x","generation":1,` + pinDigest + `}`, `{"id":"x","inventoryUID":"x","generation":0,` + pinDigest + `}`, `{"id":"x","inventoryUID":"x","generation":1}`, `{"id":"x","inventoryUID":"x","generation":1,"digest":"sha256:short"}`, `{"id":"x","inventoryUID":"x","generation":1,` + pinDigest + `,"unknown":true}`, `{"id":"x","inventoryUID":"x","generation":1,` + pinDigest + `} {}`} {
+		if _, err := ParsePin(raw, "x"); reason(err) != "InvalidRuntimeGeneration" {
 			t.Fatalf("accepted %s", raw)
 		}
 	}
-	b, err := ParseBarrier(`{"id":"x","inventoryUID":"epoch-one","generation":2}`, "x")
-	if err != nil || b.Generation != 2 {
-		t.Fatal(b, err)
+	p, err := ParsePin(`{"id":"x","inventoryUID":"epoch-one","generation":2,`+pinDigest+`}`, "x")
+	if err != nil || p.Generation != 2 {
+		t.Fatal(p, err)
 	}
 }
-func TestBarrierRejectsAmbiguousOrNonintegerGeneration(t *testing.T) {
+func TestPinRejectsAmbiguousOrNonintegerGeneration(t *testing.T) {
 	for _, raw := range []string{
-		`{"id":"x","inventoryUID":"epoch","generation":99,"generation":1}`,
-		`{"id":"foreign","id":"x","inventoryUID":"epoch","generation":1}`,
-		`{"id":"x","inventoryUID":"old","inventoryUID":"epoch","generation":1}`,
-		`{"id":"x","inventoryUID":"epoch","generation":99,"generat\u0069on":1}`,
-		`{"id":"x","inventoryUID":"epoch","generation":-1}`,
-		`{"id":"x","inventoryUID":"epoch","generation":1.0}`,
-		`{"id":"x","inventoryUID":"epoch","generation":1e0}`,
-		`{"id":"x","inventoryUID":"epoch","generation":"1"}`,
-		`{"id":"x","inventoryUID":"epoch","generation":true}`,
-		`{"id":"x","inventoryUID":"epoch","generation":null}`,
-		`{"id":"x","inventoryUID":"epoch","generation":9223372036854775808}`,
+		`{"id":"x","inventoryUID":"epoch","generation":99,"generation":1,` + pinDigest + `}`,
+		`{"id":"foreign","id":"x","inventoryUID":"epoch","generation":1,` + pinDigest + `}`,
+		`{"id":"x","inventoryUID":"old","inventoryUID":"epoch","generation":1,` + pinDigest + `}`,
+		`{"id":"x","inventoryUID":"epoch","generation":99,"generat\u0069on":1,` + pinDigest + `}`,
+		`{"id":"x","inventoryUID":"epoch","generation":-1,` + pinDigest + `}`,
+		`{"id":"x","inventoryUID":"epoch","generation":1.0,` + pinDigest + `}`,
+		`{"id":"x","inventoryUID":"epoch","generation":1e0,` + pinDigest + `}`,
+		`{"id":"x","inventoryUID":"epoch","generation":"1",` + pinDigest + `}`,
+		`{"id":"x","inventoryUID":"epoch","generation":true,` + pinDigest + `}`,
+		`{"id":"x","inventoryUID":"epoch","generation":null,` + pinDigest + `}`,
+		`{"id":"x","inventoryUID":"epoch","generation":9223372036854775808,` + pinDigest + `}`,
 	} {
-		if _, err := ParseBarrier(raw, "x"); reason(err) != "InvalidRuntimeGeneration" {
-			t.Fatalf("accepted ambiguous or non-integer barrier %s: %v", raw, err)
+		if _, err := ParsePin(raw, "x"); reason(err) != "InvalidRuntimeGeneration" {
+			t.Fatalf("accepted ambiguous or non-integer pin %s: %v", raw, err)
 		}
 	}
 	for _, item := range []struct {
 		raw        string
 		generation int64
 	}{
-		{`{"id":"x","inventoryUID":"epoch","generation":9007199254740993}`, 9007199254740993},
-		{`{"id":"x","inventoryUID":"epoch","generation":9223372036854775807}`, 9223372036854775807},
+		{`{"id":"x","inventoryUID":"epoch","generation":9007199254740993,` + pinDigest + `}`, 9007199254740993},
+		{`{"id":"x","inventoryUID":"epoch","generation":9223372036854775807,` + pinDigest + `}`, 9223372036854775807},
 	} {
-		barrier, err := ParseBarrier(item.raw, "x")
+		pin, err := ParsePin(item.raw, "x")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if barrier.Generation != item.generation {
-			t.Fatal("strict parser rounded an exact int64 generation", barrier)
+		if pin.Generation != item.generation {
+			t.Fatal("strict parser rounded an exact int64 generation", pin)
 		}
 	}
 }
@@ -240,7 +246,7 @@ func TestOnDemandAndAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 	markers, err := s.Requests()
-	if err != nil || len(markers) != 1 || markers[0] != a.ID {
+	if err != nil || len(markers) != 1 || markers[0] != (Request{ID: a.ID}) {
 		t.Fatal(markers, err)
 	}
 	marker := filepath.Join(s.Root, ".requests", a.ID)
@@ -301,25 +307,62 @@ func TestUntrustedInventoryAndMissingExecState(t *testing.T) {
 		t.Fatal("accepted writable inventory")
 	}
 }
-func TestUninstalledBarrierReportsInstallingAndRequestsFirstUse(t *testing.T) {
+func pinFor(a Authorization, generation int64) *Pin {
+	digest, _ := a.Authorizes(generation)
+	return &Pin{ID: a.ID, InventoryUID: a.InventoryUID, Generation: generation, Digest: digest}
+}
+
+func TestUninstalledPinReportsInstallingAndRequestsExactGeneration(t *testing.T) {
 	s := testStore(t)
 	a := testAuthorization()
 	ctx := context.Background()
 	if err := s.WriteAuthorization(ctx, a); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := s.Resolve(ctx, a.ID, "k8s.io", "cold-barrier",
-		&Barrier{ID: a.ID, InventoryUID: a.InventoryUID, Generation: a.Generation},
-		100*time.Millisecond)
+	_, _, err := s.Resolve(ctx, a.ID, "k8s.io", "cold-pin", pinFor(a, a.Generation), 100*time.Millisecond)
 	if reason(err) != "RuntimeImageInstalling" {
-		t.Fatalf("cold generation barrier was confused with installed rotation: %v", err)
+		t.Fatalf("cold pinned generation did not report installing: %v", err)
 	}
 	requests, err := s.Requests()
-	if err != nil || len(requests) != 1 || requests[0] != a.ID {
-		t.Fatalf("cold barrier did not request its authorized first-use install: %v, %v", requests, err)
+	if err != nil || len(requests) != 1 || requests[0] != (Request{ID: a.ID, Generation: a.Generation}) {
+		t.Fatalf("cold pin did not request its exact generation: %v, %v", requests, err)
 	}
-	if _, err := os.Stat(filepath.Join(s.Root, ".tasks", "cold-barrier", "lease.json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(s.Root, ".tasks", "cold-pin", "lease.json")); !os.IsNotExist(err) {
 		t.Fatalf("cold waiting Create published a task lease: %v", err)
+	}
+	if err := s.RemoveGenerationRequest(a.ID, a.Generation); err != nil {
+		t.Fatal(err)
+	}
+	if requests, err := s.Requests(); err != nil || len(requests) != 0 {
+		t.Fatal(requests, err)
+	}
+}
+
+func TestEagerRollbackPastRevokedTargetRequestsPinnedGeneration(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	a := testAuthorization()
+	older := AuthorizedGeneration{Generation: 1, Digest: a.Digest}
+	a.Generation, a.Digest = 3, "sha256:"+strings.Repeat("c", 64)
+	a.Generations = []AuthorizedGeneration{older, {Generation: 2, Digest: "sha256:" + strings.Repeat("b", 64)}}
+	a.RevokedGenerations = []int64{3}
+	a.Install = "Eager"
+	if err := s.WriteAuthorization(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	for _, gen := range []int64{2, 1} {
+		_, _, err := s.Resolve(ctx, a.ID, "k8s.io", "rollback-"+strconv.FormatInt(gen, 10), pinFor(a, gen), 100*time.Millisecond)
+		if reason(err) != "RuntimeImageInstalling" {
+			t.Fatalf("rollback to generation %d past a revoked Eager target: %v", gen, err)
+		}
+	}
+	requests, err := s.Requests()
+	if err != nil || len(requests) != 2 {
+		t.Fatalf("rollback pins were not requested: %v, %v", requests, err)
+	}
+	_, _, err = s.Resolve(ctx, a.ID, "k8s.io", "revoked", &Pin{ID: a.ID, InventoryUID: a.InventoryUID, Generation: 3, Digest: a.Digest}, time.Millisecond)
+	if reason(err) != "RuntimeImageRevoked" {
+		t.Fatalf("revoked target pin started: %v", err)
 	}
 }
 
@@ -329,7 +372,9 @@ func TestEpochMismatchBeforeInstall(t *testing.T) {
 	if err := s.WriteAuthorization(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := s.Resolve(context.Background(), a.ID, "k8s.io", "task-one", &Barrier{ID: a.ID, InventoryUID: "old-epoch", Generation: 1}, time.Millisecond)
+	pin := pinFor(a, 1)
+	pin.InventoryUID = "old-epoch"
+	_, _, err := s.Resolve(context.Background(), a.ID, "k8s.io", "task-one", pin, time.Millisecond)
 	if reason(err) != "RuntimeImageEpochMismatch" {
 		t.Fatal(err)
 	}
@@ -357,11 +402,12 @@ func fixtureGeneration(t *testing.T, s *Store, gen int64) Metadata {
 	}
 	return m
 }
-func TestInstalledBarrierLeaseAndDurableExec(t *testing.T) {
+func TestPinnedResolutionIsExactAndDurableExec(t *testing.T) {
 	ctx := context.Background()
 	s := testStore(t)
 	a := testAuthorization()
 	a.Generation = 2
+	a.Generations = []AuthorizedGeneration{{Generation: 1, Digest: a.Digest}}
 	if err := s.WriteAuthorization(ctx, a); err != nil {
 		t.Fatal(err)
 	}
@@ -369,17 +415,17 @@ func TestInstalledBarrierLeaseAndDurableExec(t *testing.T) {
 	if err := os.Symlink(filepath.Join(m.InventoryUID, "1"), filepath.Join(s.Root, m.ID, "current")); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := s.Resolve(ctx, m.ID, "k8s.io", "task-one", &Barrier{ID: m.ID, InventoryUID: m.InventoryUID, Generation: 2}, time.Millisecond)
-	if reason(err) != "RuntimeImageUpdating" {
-		t.Fatal(err)
+	_, _, err := s.Resolve(ctx, m.ID, "k8s.io", "task-one", pinFor(a, 2), time.Millisecond)
+	if reason(err) != "RuntimeImageInstalling" {
+		t.Fatal("pinned generation was substituted by an older install", err)
 	}
 	markers, err := s.Requests()
-	if err != nil || len(markers) != 0 {
-		t.Fatal("installed barrier must not request first-use installation", err)
+	if err != nil || len(markers) != 1 || markers[0] != (Request{ID: m.ID, Generation: 2}) {
+		t.Fatal("missing pinned generation must request exactly that generation", markers, err)
 	}
-	lease, _, err := s.Resolve(ctx, m.ID, "k8s.io", "task-one", nil, time.Second)
-	if err != nil {
-		t.Fatal(err)
+	lease, _, err := s.Resolve(ctx, m.ID, "k8s.io", "task-one", pinFor(a, 1), time.Second)
+	if err != nil || lease.Metadata.Generation != 1 {
+		t.Fatal(lease, err)
 	}
 	p := testProcess()
 	if err := MergeProcess(&p, m); err != nil {
@@ -409,9 +455,18 @@ func TestInstalledBarrierLeaseAndDurableExec(t *testing.T) {
 	if err != nil || state.Lease.Metadata.Generation != 1 {
 		t.Fatal("rotation changed running generation", err)
 	}
-	newLease, _, err := s.Resolve(ctx, m.ID, "k8s.io", "task-two", &Barrier{ID: m.ID, InventoryUID: m.InventoryUID, Generation: 2}, time.Second)
+	newLease, _, err := s.Resolve(ctx, m.ID, "k8s.io", "task-two", pinFor(a, 2), time.Second)
 	if err != nil || newLease.Metadata.Generation != 2 {
 		t.Fatal(newLease, err)
+	}
+	rollback, _, err := s.Resolve(ctx, m.ID, "k8s.io", "task-three", pinFor(a, 1), time.Second)
+	if err != nil || rollback.Metadata.Generation != 1 {
+		t.Fatal("rollback pin was substituted by current", rollback, err)
+	}
+	unknown := pinFor(a, 1)
+	unknown.Digest = "sha256:" + strings.Repeat("f", 64)
+	if _, _, err := s.Resolve(ctx, m.ID, "k8s.io", "task-four", unknown, time.Second); reason(err) != "InvalidRuntimeGeneration" {
+		t.Fatal("pin contradicting the approved digest was accepted", err)
 	}
 }
 

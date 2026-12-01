@@ -32,7 +32,7 @@ retain Kubernetes semantics. No VM/interpreter flags are injected.
 Packaged `/app` is read-only and world-readable. It cannot contain secrets.
 Use Secret volumes or another scoped secret mechanism and explicit writable
 volumes for application data. Non-root UID/GID and no privilege escalation are
-mandatory, including on fail-open admission and exec paths.
+mandatory, including when admission is bypassed and on exec paths.
 
 ## Provisioning, fencing and rotation
 
@@ -63,8 +63,9 @@ withdrawal nor fence succeeds, progress and deletion remain blocked. Cleanup
 does not authorize fence removal while stale provider labels remain.
 
 Rotation restarts require both cluster enablement and a workload-object opt-in.
-They patch templates, never delete pods or change strategies. The propagated
-epoch/generation barrier prevents stale starts even on already-bound pods.
+They patch templates, never delete pods or change strategies. Admission pins
+each workload revision to one epoch/generation, and the shim enforces that pin
+even on already-bound pods.
 OnDelete, paused, partitioned, cold-install and excluded-node rollouts require
 accurate deferred/not-applicable status; a template patch is not completed
 remediation.

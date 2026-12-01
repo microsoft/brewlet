@@ -96,7 +96,7 @@ func TestEphemeralAdditionMutatesOnlyNewSecurityContext(t *testing.T) {
 	}
 }
 func TestEphemeralAdditionsEnforceOnlyNewExecutableAndLiveApproval(t *testing.T) {
-	for _, scenario := range []string{"root", "privileged", "added-capability", "tag", "deleted-inventory", "deleting-profile"} {
+	for _, scenario := range []string{"root", "privileged", "added-capability", "tag", "deleted-inventory", "deleting-profile", "unpinned", "revoked-pin"} {
 		t.Run(scenario, func(t *testing.T) {
 			m, old := setup(t)
 			ctx := context.Background()
@@ -115,6 +115,14 @@ func TestEphemeralAdditionsEnforceOnlyNewExecutableAndLiveApproval(t *testing.T)
 				newContainer.Image = "registry.example.com/debug:latest"
 			case "deleted-inventory":
 				_ = c.Delete(ctx, &api.RuntimeImage{ObjectMeta: metav1.ObjectMeta{Name: "python-3.12"}})
+			case "unpinned":
+				delete(old.Annotations, "runtime-generation.brewlet.sh/python-3.12")
+				delete(current.Annotations, "runtime-generation.brewlet.sh/python-3.12")
+			case "revoked-pin":
+				r := new(api.RuntimeImage)
+				_ = c.Get(ctx, client.ObjectKey{Name: "python-3.12"}, r)
+				r.Spec.RevokedGenerations = []int64{7}
+				_ = c.Update(ctx, r)
 			case "deleting-profile":
 				profile := new(api.NodeProfile)
 				_ = c.Get(ctx, client.ObjectKey{Name: "web"}, profile)

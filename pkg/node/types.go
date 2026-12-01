@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,8 +43,8 @@ type Metadata struct {
 	// Entrypoint and Cmd are the approved runtime image's ENTRYPOINT and CMD.
 	// The application launch request is composed onto them like a Dockerfile
 	// built FROM the runtime image.
-	Entrypoint           []string          `json:"entrypoint,omitempty"`
-	Cmd                  []string          `json:"cmd,omitempty"`
+	Entrypoint []string `json:"entrypoint,omitempty"`
+	Cmd        []string `json:"cmd,omitempty"`
 	// ExecutionConfigKnown distinguishes new metadata with an empty config
 	// from older records that did not capture the runtime's process config.
 	ExecutionConfigKnown bool              `json:"executionConfigKnown,omitempty"`
@@ -87,23 +88,101 @@ type Authorization struct {
 	Revoked           bool      `json:"revoked"`
 	Install           string    `json:"install"`
 	State             string    `json:"state"`
+	// Generations lists the approved generations of this epoch that a pinned
+	// task may still start. Generation/Digest is always implicitly included.
+	Generations []AuthorizedGeneration `json:"generations,omitempty"`
+	// RevokedGenerations is append-only within an epoch; a listed generation
+	// is never authorized, installed or substituted again.
+	RevokedGenerations []int64 `json:"revokedGenerations,omitempty"`
 }
 
-type Barrier struct {
+type AuthorizedGeneration struct {
+	Generation int64  `json:"generation"`
+	Digest     string `json:"digest"`
+}
+
+// GenerationRevoked reports whether generation is permanently revoked.
+func (a Authorization) GenerationRevoked(generation int64) bool {
+	return slices.Contains(a.RevokedGenerations, generation)
+}
+
+// Authorizes returns the digest approved for generation when it is still
+// startable in this epoch.
+func (a Authorization) Authorizes(generation int64) (string, bool) {
+	if generation < 1 || a.GenerationRevoked(generation) {
+		return "", false
+	}
+	if generation == a.Generation {
+		return a.Digest, true
+	}
+	for _, g := range a.Generations {
+		if g.Generation == generation {
+			return g.Digest, true
+		}
+	}
+	return "", false
+}
+
+// Target is the newest startable generation: the one eager installation keeps
+// current and unpinned resolution uses.
+func (a Authorization) Target() (AuthorizedGeneration, bool) {
+	var target AuthorizedGeneration
+	if digest, ok := a.Authorizes(a.Generation); ok {
+		return AuthorizedGeneration{Generation: a.Generation, Digest: digest}, true
+	}
+	for _, g := range a.Generations {
+		if g.Generation > target.Generation && !a.GenerationRevoked(g.Generation) {
+			target = g
+		}
+	}
+	return target, target.Generation > 0
+}
+
+func (a Authorization) validGenerations() bool {
+	seen := map[int64]string{a.Generation: a.Digest}
+	for _, g := range a.Generations {
+		if g.Generation < 1 || g.Generation > a.Generation || !digestPattern.MatchString(g.Digest) {
+			return false
+		}
+		if digest, ok := seen[g.Generation]; ok && digest != g.Digest {
+			return false
+		}
+		seen[g.Generation] = g.Digest
+	}
+	for _, g := range a.RevokedGenerations {
+		if g < 1 || g > a.Generation {
+			return false
+		}
+	}
+	return true
+}
+
+// Pin is the exact runtime generation a workload revision was admitted with.
+type Pin struct {
 	ID           string `json:"id"`
 	InventoryUID string `json:"inventoryUID"`
 	Generation   int64  `json:"generation"`
+	Digest       string `json:"digest"`
 }
 
-func ParseBarrier(raw, id string) (*Barrier, error) {
+func (p Pin) Validate(id string) error {
+	if p.ID != id || !uidPattern.MatchString(p.InventoryUID) || p.Generation <= 0 || !digestPattern.MatchString(p.Digest) {
+		return failure("InvalidRuntimeGeneration", "invalid runtime generation pin")
+	}
+	return nil
+}
+
+// ParsePin parses a runtime-generation annotation. A missing pin is an error:
+// every Brewlet container starts an exact admitted generation.
+func ParsePin(raw, id string) (Pin, error) {
+	var p Pin
 	if raw == "" {
-		return nil, nil
+		return p, failure("RuntimeGenerationPinMissing", id)
 	}
-	var b Barrier
-	if err := strictJSON([]byte(raw), &b); err != nil || b.ID != id || !uidPattern.MatchString(b.InventoryUID) || b.Generation <= 0 {
-		return nil, failure("InvalidRuntimeGeneration", "invalid minimum-generation annotation")
+	if err := strictJSON([]byte(raw), &p); err != nil {
+		return p, failure("InvalidRuntimeGeneration", "invalid runtime generation pin")
 	}
-	return &b, nil
+	return p, p.Validate(id)
 }
 
 type Lease struct {
@@ -179,6 +258,10 @@ type RevocationReceipt struct {
 	AuthorizationExpiresAt time.Time `json:"authorizationExpiresAt"`
 	RootsCleaned           bool      `json:"rootsCleaned"`
 }
+
+// DecodeStrict decodes one JSON object, rejecting unknown, duplicate and
+// case-variant member names exactly as node-local annotations are parsed.
+func DecodeStrict(data []byte, v any) error { return strictJSON(data, v) }
 
 func strictJSON(data []byte, v any) error {
 	var fields map[string]json.RawMessage

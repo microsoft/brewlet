@@ -57,7 +57,7 @@ operator and worker startup checks that durations are positive.
 | Key | Type | Default | Valid values and constraints | Checked by |
 | --- | --- | --- | --- | --- |
 | `operator.image` | string | `ghcr.io/microsoft/brewlet-operator:VERSION` | Non-empty image reference by tag or `@sha256:` digest. Also runs the uninstall pre-delete Job. | Schema, kubelet pull |
-| `admission.image` | string | `ghcr.io/microsoft/brewlet-admission:VERSION` | Non-empty image reference. Used only when `admission.enabled` is `true`. | Schema, kubelet pull |
+| `admission.image` | string | `ghcr.io/microsoft/brewlet-admission:VERSION` | Non-empty image reference for the required admission service. | Schema, kubelet pull |
 | `provisioner.image` | string | `ghcr.io/microsoft/brewlet-node-provisioner:VERSION` | Non-empty image reference for the privileged node worker, including the shim. Workers pull it with `IfNotPresent`. | Schema, kubelet pull |
 | `dashboard.image` | string | `ghcr.io/microsoft/brewlet-dashboard:VERSION` | Non-empty image reference. Used only when `dashboard.enabled` is `true`. | Schema, kubelet pull |
 
@@ -94,7 +94,7 @@ Setting `enabled: true` installs, in addition to the operator flags:
   `brewlet-operator.node.brewlet.sh`.
 - A `ValidatingAdmissionPolicy` and binding named
   `<release>-brewlet-rotation-restarts`, with `failurePolicy: Fail`. It lets the
-  operator change only the runtime-generation barrier annotation on opted-in
+  operator change only the `runtime-rollout.brewlet.sh/<id>` trigger annotation on opted-in
   workloads, and enforces `namespaces` and `protectedNamespaces`.
 
 Restarts still require leader election, which the chart always enables. A
@@ -128,24 +128,26 @@ admission webhook and each node worker. See
 
 ### Admission
 
+The chart always installs the admission Deployment and its mutating and
+validating webhooks. Admission cannot be disabled through Helm values.
+
 | Key | Type | Default | Valid values and constraints | Checked by |
 | --- | --- | --- | --- | --- |
-| `admission.enabled` | boolean | `true` | `true` or `false`. See below. | Schema |
-| `admission.nodeProfileFailurePolicy` | string | `Fail` | `Fail` or `Ignore`, case-sensitive. Failure policy of the `NodeProfile` and `RuntimeImage` validating webhooks when the admission service is unreachable. | Schema, API server |
+| `admission.nodeProfileFailurePolicy` | string | `Fail` | `Fail` or `Ignore`, case-sensitive. Failure policy of the `NodeProfile` validating webhook. | Schema, API server |
 
-With `admission.enabled: false`, the chart installs no admission Deployment and
-no mutating or validating webhooks. Pods that select a runtime then do not get
-node-capability scheduling constraints or a defaulted read-only root
-filesystem, and `NodeProfile`, `RuntimeImage` and `NodeRetirementEvidence`
-writes are not validated at admission. The runtime-selection
-`ValidatingAdmissionPolicy` is still installed, the operator still validates
-`NodeProfile`s before acting on them, and the shim still enforces its checks.
+With `nodeProfileFailurePolicy: Ignore`, the API server may accept
+`NodeProfile` creates and updates without webhook validation when the webhook
+cannot be called; explicit webhook denials are still enforced. The operator
+validates profiles before acting on them.
 
-With `nodeProfileFailurePolicy: Ignore`, `NodeProfile` and `RuntimeImage` writes
-are accepted unvalidated while the admission service is down. The Pod mutating
-webhook always fails open (`Ignore`), and the `NodeRetirementEvidence` webhook
-always fails closed (`Fail`). There is no generic `admission.failurePolicy`
-value.
+The Pod and Deployment pin mutating webhooks and the `RuntimeImage` and
+`NodeRetirementEvidence` validating webhooks always use `failurePolicy: Fail`.
+If admission is unavailable, the API server rejects matching requests,
+including Brewlet Pod creates and `RuntimeImage` creates, updates and deletes,
+until it is restored. Existing running containers are not stopped merely
+because admission is unavailable. The guarantee assumes administrators do not
+remove or alter the installed webhook configurations. There is no generic
+`admission.failurePolicy` value.
 
 ### RuntimeClass
 
@@ -255,8 +257,9 @@ Volume and device mounts outside `/app/` must be listed in the runtime's
 To have the operator restart a workload after a runtime rotation, set
 `brewlet.sh/restart-on-rotation: "true"` on the workload controller's metadata
 (not on its Pod template) and enable `operator.rotationRestarts.enabled`.
-`runtime-generation.brewlet.sh/<id>` is a JSON minimum-generation barrier, not a
-free-form version string. See [public workload annotations](reference.md#public-workload-annotations).
+The operator writes the `runtime-rollout.brewlet.sh/<id>` trigger; the
+`runtime-generation.brewlet.sh/<id>` generation pin is owned by admission and
+cannot be set by users. See [public workload annotations](reference.md#public-workload-annotations).
 
 The chart requires Kubernetes 1.30 or later. Its runtime-selection
 ValidatingAdmissionPolicy installs even when the mutating webhook and rotation

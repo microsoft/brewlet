@@ -41,9 +41,9 @@ def execute(h):
     previous = image["status"]["generation"]
     probes = h.runtime_vendor_inputs["java"]
 
-    def start(variant, revision, minimum=None):
+    def start(variant, revision):
         name = "maven-" + variant + "-" + revision
-        pod = h.pod(name, "java", barrier=minimum)
+        pod = h.pod(name, "java")
         pod["spec"]["containers"][0]["image"] = references[variant]
         h.apply(pod)
         names.append(name)
@@ -70,7 +70,7 @@ def execute(h):
         if (value := h.get("runtimeimage", IDS["java"])) else False)
     generation = updated["status"]["generation"]
     h.wait("Maven runtime target actually validated", lambda: h.advertised(IDS["java"], "ready", generation))
-    barrier = {"id": IDS["java"], "inventoryUID": updated["metadata"]["uid"], "generation": generation}
+    inventory_uid = updated["metadata"]["uid"]
     for variant, (pod, lease) in original.items():
         current = h.get("pod", pod["metadata"]["name"], h.namespace)
         require(current["metadata"]["uid"] == pod["metadata"]["uid"] and h.lease(current) == lease,
@@ -79,11 +79,12 @@ def execute(h):
         require(runtime_version_matches(old_version.stdout + old_version.stderr,
                                         probes["after"]["version"]),
                 "existing Maven task/Exec changed its leased runtime")
-        replacement, replacement_lease = start(variant, "before", barrier)
+        # Admission pins the replacement to the latest approved generation.
+        replacement, replacement_lease = start(variant, "before")
         require(replacement_lease["runtime"]["generation"] == generation
-                and replacement_lease["runtime"]["inventoryUID"] == barrier["inventoryUID"]
+                and replacement_lease["runtime"]["inventoryUID"] == inventory_uid
                 and replacement["spec"]["containers"][0]["image"] == references[variant],
-                "Maven replacement changed application bytes or missed generation barrier")
+                "Maven replacement changed application bytes or was not pinned to the latest generation")
         h.record("Maven " + variant + " artifact executes, probes and rotates without republishing",
                  {"applicationImage": references[variant], "oldLease": lease,
                   "newLease": replacement_lease, "explicitRuntimeID": IDS["java"]},

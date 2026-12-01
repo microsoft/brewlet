@@ -15,8 +15,9 @@ Files that the guest loads at run time are packaged as ordinary application
 files under `/app`. Libraries compiled into the guest are part of `guest.wasm`
 and need a guest rebuild. Host-engine fixes belong in the runtime image.
 
-An update starts new Pods; it never patches a running guest. See
-[concepts](concepts.md) and the
+New workload revisions pin the current approved runtime generation; replacement
+Pods of an existing revision keep its pin. A runtime rotation never patches a
+running guest. See [concepts](concepts.md) and the
 [launch descriptor](reference.md#launch-descriptor) for the execution model.
 The runtime root is also read-only, so caches and temporary files need
 [explicit writable volumes](resources.md#probes-exec-files-and-shutdown).

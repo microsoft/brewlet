@@ -58,6 +58,7 @@ platform network policy; do not expose inventory metrics publicly by default.
 | `brewlet_runtime_workload_generation_pods` | `id`, `inventory_uid`, `generation`, `digest`, `namespace`, `kind`, `name`, `workload_uid` | Pods of a workload last observed running on each runtime generation; history of when workloads changed generation. |
 | `brewlet_node_profile_nodes` | `profile`, `state` | Assigned/effectively ready target observations. |
 | `brewlet_runtime_image_excluded_nodes` | `id`, `inventory_uid`, `reason` | Rotation exclusions, including fence failures. |
+| `brewlet_runtime_unavailable_rollback_targets` | `id`, `inventory_uid`, `reason` | Retained ReplicaSets, ControllerRevisions and Jobs whose generation pin is revoked, pruned or from another epoch; rolling back to them is denied. |
 
 If the operator cannot read fresh inventory, the scrape fails with a
 `brewlet_control_inventory_collection` error instead of reporting zero

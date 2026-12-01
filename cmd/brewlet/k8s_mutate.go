@@ -10,6 +10,7 @@ import (
 	"time"
 
 	api "github.com/microsoft/brewlet/kubernetes/api/v1alpha1"
+	"github.com/microsoft/brewlet/kubernetes/pins"
 	"github.com/microsoft/brewlet/kubernetes/policy"
 	"github.com/microsoft/brewlet/pkg/artifact"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -469,6 +470,10 @@ remove refuses while the ID is still referenced by NodeProfiles (placement),
 Deployments/StatefulSets/DaemonSets or live pods (runtime-image.brewlet.sh/<container-name>),
 or containers bound to it on nodes (status.taskObservations).
 
+remove always refuses, even with --force, while a retained workload revision
+(ReplicaSet, ControllerRevision, Job) or a live pod pins a generation of the
+ID (runtime-generation.brewlet.sh/<id>); admission rejects the deletion too.
+
 --force removes the ID from every referencing NodeProfile and then deletes the
 RuntimeImage. Per SPEC §7.1 deletion revokes approval for NEW starts only:
 admission denies new pods (UnknownRuntimeImage), capability labels are
@@ -479,7 +484,8 @@ cleanup finalizer keeps the object (Approved=False, reason Revoked) until
 labels are withdrawn, authorizations revoked and roots cleaned up. Workloads
 still selecting the ID cannot start replacement pods until moved to another ID.
 A profile whose only runtime is ID cannot be emptied: delete it instead.
-With references, --force also requires --yes.
+With references, --force also requires --yes. --force never overrides
+generation pins.
 
 Examples:
   brewlet k8s runtime remove python-3.11
@@ -527,6 +533,19 @@ func k8sRuntimeRemove(ctx context.Context, conn *k8sConn, args []string, stdout,
 		return err
 	}
 	bindings := runtimeBindings(im)
+	pinned, err := pins.All(ctx, c, id)
+	if err != nil {
+		return fmt.Errorf("list workloads pinned to %s: %w", id, err)
+	}
+	pinned = slices.DeleteFunc(pinned, func(r pins.Reference) bool { return r.Pin.InventoryUID != string(im.UID) })
+	if len(pinned) > 0 {
+		lines := make([]string, 0, len(pinned))
+		for _, r := range pinned {
+			lines = append(lines, r.String())
+		}
+		fmt.Fprintf(stderr, "RuntimeImage %s generations are pinned by:\n  %s\n", id, strings.Join(lines, "\n  "))
+		return fmt.Errorf("RuntimeImageReferenced: refusing to remove %s while workload revisions or pods pin its generations, even with --force; roll those workloads to another runtime and delete the old revisions first", id)
+	}
 	var refs []string
 	for _, o := range offers {
 		refs = append(refs, fmt.Sprintf("NodeProfile %s offers %s (%s)", o.Profile, id, o.Install))

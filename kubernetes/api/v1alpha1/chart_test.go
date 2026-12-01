@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 
 	admissionv1 "k8s.io/api/admissionregistration/v1"
@@ -225,6 +226,144 @@ func TestChartValuesSchemaValidation(t *testing.T) {
 	}
 }
 
+func TestChartMandatoryAdmissionAndFailurePolicies(t *testing.T) {
+	requireHelm(t)
+	render := func(args ...string) ([]byte, error) {
+		base := []string{"template", "test", "../../charts/brewlet", "--namespace", "brewlet-system"}
+		return exec.Command("helm", append(base, args...)...).CombinedOutput()
+	}
+	for _, tc := range []struct {
+		name        string
+		args        []string
+		profileFail admissionv1.FailurePolicyType
+	}{
+		{"default", nil, admissionv1.Fail},
+		{"profile-fail-open", []string{"--set", "admission.nodeProfileFailurePolicy=Ignore"}, admissionv1.Ignore},
+		{"schema-bypass", []string{"--skip-schema-validation", "--set", "admission.enabled=false"}, admissionv1.Fail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := render(tc.args...)
+			if err != nil {
+				t.Fatalf("template: %v: %s", err, out)
+			}
+			type hookExpectation struct {
+				kind, path string
+				policy     admissionv1.FailurePolicyType
+			}
+			expected := map[string]hookExpectation{
+				"pods.brewlet.sh":                {"MutatingWebhookConfiguration", "/mutate-pods", admissionv1.Fail},
+				"deployment-pins.brewlet.sh":     {"MutatingWebhookConfiguration", "/mutate-deployments", admissionv1.Fail},
+				"nodeprofiles.brewlet.sh":        {"ValidatingWebhookConfiguration", "/validate-nodeprofiles", tc.profileFail},
+				"runtimeimages.brewlet.sh":       {"ValidatingWebhookConfiguration", "/validate-runtimeimages", admissionv1.Fail},
+				"retirement-evidence.brewlet.sh": {"ValidatingWebhookConfiguration", "/validate-retirement-evidence", admissionv1.Fail},
+			}
+			seen := map[string]bool{}
+			checkHook := func(kind, name string, policy *admissionv1.FailurePolicyType, service *admissionv1.ServiceReference) {
+				t.Helper()
+				want, ok := expected[name]
+				if !ok {
+					return
+				}
+				if seen[name] {
+					t.Fatalf("duplicate webhook %s", name)
+				}
+				seen[name] = true
+				if kind != want.kind || policy == nil || *policy != want.policy || service == nil ||
+					service.Name != "brewlet-admission" || service.Namespace != "brewlet-system" ||
+					service.Path == nil || *service.Path != want.path {
+					t.Errorf("webhook %s has unexpected kind, policy, or service: %s %v %+v", name, kind, policy, service)
+				}
+			}
+			var deployment, service bool
+			var runtimeRules []admissionv1.RuleWithOperations
+			decoder := kyaml.NewYAMLOrJSONDecoder(bytes.NewReader(out), 4096)
+			for {
+				var raw json.RawMessage
+				if err := decoder.Decode(&raw); err == io.EOF {
+					break
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				var item struct {
+					Kind     string
+					Metadata struct{ Name string }
+				}
+				if err := json.Unmarshal(raw, &item); err != nil {
+					t.Fatal(err)
+				}
+				switch item.Kind {
+				case "Deployment":
+					deployment = deployment || item.Metadata.Name == "brewlet-admission"
+				case "Service":
+					service = service || item.Metadata.Name == "brewlet-admission"
+				case "MutatingWebhookConfiguration":
+					var configuration admissionv1.MutatingWebhookConfiguration
+					if err := json.Unmarshal(raw, &configuration); err != nil {
+						t.Fatal(err)
+					}
+					for _, hook := range configuration.Webhooks {
+						checkHook(item.Kind, hook.Name, hook.FailurePolicy, hook.ClientConfig.Service)
+					}
+				case "ValidatingWebhookConfiguration":
+					var configuration admissionv1.ValidatingWebhookConfiguration
+					if err := json.Unmarshal(raw, &configuration); err != nil {
+						t.Fatal(err)
+					}
+					for _, hook := range configuration.Webhooks {
+						checkHook(item.Kind, hook.Name, hook.FailurePolicy, hook.ClientConfig.Service)
+						if hook.Name == "runtimeimages.brewlet.sh" {
+							runtimeRules = hook.Rules
+						}
+					}
+				}
+			}
+			if !deployment || !service {
+				t.Fatalf("required admission deployment or service missing: deployment=%t service=%t", deployment, service)
+			}
+			for name := range expected {
+				if !seen[name] {
+					t.Errorf("required webhook %s missing", name)
+				}
+			}
+			for _, operation := range []admissionv1.OperationType{admissionv1.Create, admissionv1.Update, admissionv1.Delete} {
+				found := false
+				for _, rule := range runtimeRules {
+					if slices.Contains(rule.Operations, operation) && slices.Contains(rule.APIGroups, "node.brewlet.sh") &&
+						slices.Contains(rule.APIVersions, "v1alpha1") && slices.Contains(rule.Resources, "runtimeimages") {
+						found = true
+					}
+				}
+				if !found {
+					t.Errorf("RuntimeImage webhook does not match %s", operation)
+				}
+			}
+		})
+	}
+	if out, err := render("--set", "admission.enabled=false"); err == nil || !bytes.Contains(out, []byte("enabled")) {
+		t.Fatalf("disabling required admission should be rejected: %v: %s", err, out)
+	}
+}
+
+// revisionPinRule is admission's revision access; it reads sibling revisions
+// for closed-runtime checks and patches only missing generation-pin annotations.
+func revisionPinRule(role, rule map[string]any) bool {
+	name, _ := role["metadata"].(map[string]any)["name"].(string)
+	if !strings.HasSuffix(name, "-brewlet-admission") {
+		return false
+	}
+	for _, r := range rule["resources"].([]any) {
+		if r != "replicasets" && r != "controllerrevisions" {
+			return false
+		}
+	}
+	for _, v := range rule["verbs"].([]any) {
+		if v != "get" && v != "list" && v != "patch" {
+			return false
+		}
+	}
+	return true
+}
+
 func TestChartDefaultRBACAndUnsupportedFeatureGuards(t *testing.T) {
 	requireHelm(t)
 	command := func(args ...string) ([]byte, error) {
@@ -259,6 +398,9 @@ func TestChartDefaultRBACAndUnsupportedFeatureGuards(t *testing.T) {
 				}
 			}
 			if !apps {
+				continue
+			}
+			if revisionPinRule(doc, rule) {
 				continue
 			}
 			verbs, _ := rule["verbs"].([]any)
@@ -331,8 +473,8 @@ func TestChartRotationRestartAdmissionPolicyAndNamespacedRBAC(t *testing.T) {
 	all := docs(out)
 	policies := kinds(all, "ValidatingAdmissionPolicy")
 	bindings := kinds(all, "ValidatingAdmissionPolicyBinding")
-	if len(policies) != 2 || len(bindings) != 2 {
-		t.Fatalf("selection and restart policies must both be installed: %d/%d", len(policies), len(bindings))
+	if len(policies) != 3 || len(bindings) != 3 {
+		t.Fatalf("selection, pin and restart policies must all be installed: %d/%d", len(policies), len(bindings))
 	}
 	var restartPolicy map[string]any
 	for _, policy := range policies {
@@ -348,8 +490,10 @@ func TestChartRotationRestartAdmissionPolicyAndNamespacedRBAC(t *testing.T) {
 	if spec["failurePolicy"] != "Fail" {
 		t.Fatal("restart policy must fail closed")
 	}
-	if actions := bindings[0]["spec"].(map[string]any)["validationActions"].([]any); len(actions) != 1 || actions[0] != "Deny" {
-		t.Fatalf("restart policy binding must deny: %v", actions)
+	for _, binding := range bindings {
+		if actions := binding["spec"].(map[string]any)["validationActions"].([]any); len(actions) != 1 || actions[0] != "Deny" {
+			t.Fatalf("policy binding must deny: %v", actions)
+		}
 	}
 	for _, want := range []string{
 		`request.userInfo.username == "system:serviceaccount:brewlet-system:brewlet-operator"`,
@@ -357,7 +501,7 @@ func TestChartRotationRestartAdmissionPolicyAndNamespacedRBAC(t *testing.T) {
 		`request.operation == 'UPDATE'`,
 		`["kube-system","kube-public","kube-node-lease"]`,
 		`'brewlet.sh/restart-on-rotation' in variables.oldMeta`,
-		`'runtime-generation.brewlet.sh/'`,
+		`'runtime-rollout.brewlet.sh/'`,
 		`'runtime-image.brewlet.sh/'`,
 		`object.spec.template.spec == oldObject.spec.template.spec`,
 		`k == 'template'`,
@@ -378,6 +522,9 @@ func TestChartRotationRestartAdmissionPolicyAndNamespacedRBAC(t *testing.T) {
 	for _, cr := range kinds(all, "ClusterRole") {
 		for _, value := range cr["rules"].([]any) {
 			rule := value.(map[string]any)
+			if revisionPinRule(cr, rule) {
+				continue
+			}
 			for _, v := range rule["verbs"].([]any) {
 				if slices.Contains(rule["apiGroups"].([]any), any("apps")) && v != "get" && v != "list" && v != "watch" {
 					t.Fatalf("namespaced restarts kept cluster-wide workload mutation: %v", rule)
@@ -415,8 +562,11 @@ func TestChartRotationRestartAdmissionPolicyAndNamespacedRBAC(t *testing.T) {
 	if defaults, err := exec.Command("helm", "template", "test", "../../charts/brewlet", "--namespace", "brewlet-system").CombinedOutput(); err != nil {
 		t.Fatalf("default chart render: %v", err)
 	} else {
-		defaultPolicies := kinds(docs(defaults), "ValidatingAdmissionPolicy")
-		if len(defaultPolicies) != 1 || defaultPolicies[0]["metadata"].(map[string]any)["name"] != "test-brewlet-container-selection" {
+		var names []string
+		for _, policy := range kinds(docs(defaults), "ValidatingAdmissionPolicy") {
+			names = append(names, policy["metadata"].(map[string]any)["name"].(string))
+		}
+		if defaultPolicies := names; !slices.Equal(defaultPolicies, []string{"test-brewlet-runtime-pins", "test-brewlet-container-selection"}) && !slices.Equal(defaultPolicies, []string{"test-brewlet-container-selection", "test-brewlet-runtime-pins"}) {
 			t.Fatalf("selection policy must be independent of rotation opt-in: %+v", defaultPolicies)
 		}
 	}
@@ -442,8 +592,8 @@ func TestChartAdmissionPolicyCELCompiles(t *testing.T) {
 			policies = append(policies, policy)
 		}
 	}
-	if len(policies) != 2 {
-		t.Fatalf("expected selection and restart policies, got %d", len(policies))
+	if len(policies) != 3 {
+		t.Fatalf("expected selection, pin and restart policies, got %d", len(policies))
 	}
 	for _, policy := range policies {
 		compiler, err := plugincel.NewCompositedCompiler(environment.MustBaseEnvSet(environment.DefaultCompatibilityVersion()))

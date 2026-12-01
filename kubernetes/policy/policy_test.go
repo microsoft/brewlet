@@ -59,6 +59,70 @@ func TestImmutableUserAndCompatibility(t *testing.T) {
 		t.Fatalf("new explicit data mount policy rejected: %v", err)
 	}
 }
+func TestRuntimeAdmissionMode(t *testing.T) {
+	r := &api.RuntimeImage{ObjectMeta: metav1.ObjectMeta{Name: "python-3.12"}, Spec: api.RuntimeImageSpec{Source: api.Source{Image: image()}, User: api.User{UID: 1000, GID: 1000}}}
+	if err := Runtime(r, nil); err != nil {
+		t.Fatalf("omitted admission mode must remain open: %v", err)
+	}
+	for _, mode := range []api.RuntimeAdmission{api.RuntimeAdmissionOpen, api.RuntimeAdmissionClosed} {
+		r.Spec.Admission = mode
+		if err := Runtime(r, nil); err != nil {
+			t.Errorf("valid admission mode %q rejected: %v", mode, err)
+		}
+	}
+	r.Spec.Admission = "Paused"
+	if Runtime(r, nil) == nil {
+		t.Fatal("invalid admission mode accepted")
+	}
+}
+
+func TestApprovedRequiresCurrentObservedGeneration(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	source := "registry.example.com/golden/python@" + digest
+	r := &api.RuntimeImage{
+		ObjectMeta: metav1.ObjectMeta{Name: "python-3.12", UID: "inventory", Generation: 2},
+		Spec: api.RuntimeImageSpec{
+			Source: api.Source{Image: source}, User: api.User{UID: 1000, GID: 1000},
+			Admission: api.RuntimeAdmissionClosed,
+		},
+		Status: api.RuntimeImageStatus{
+			Generation: 7, Digest: digest, SourceImage: source,
+			ApprovedUser: &api.User{UID: 1000, GID: 1000}, ApprovedCompatibility: &api.Compatibility{},
+			Conditions: []metav1.Condition{{Type: "Approved", Status: metav1.ConditionTrue, ObservedGeneration: 2}},
+		},
+	}
+	if !Approved(r) {
+		t.Fatal("current approval was rejected")
+	}
+	r.Status.Conditions[0].ObservedGeneration = 1
+	if Approved(r) {
+		t.Fatal("stale approval remained valid after a spec generation change")
+	}
+}
+
+func TestRevocationPermanentAndApprovalRevisionMonotonic(t *testing.T) {
+	old := &api.RuntimeImage{ObjectMeta: metav1.ObjectMeta{Name: "python-3.12"}, Spec: api.RuntimeImageSpec{Source: api.Source{Image: image()}, User: api.User{UID: 1000, GID: 1000}, RevokedGenerations: []int64{2}, ApprovalRevision: 3}}
+	r := old.DeepCopy()
+	r.Spec.RevokedGenerations = nil
+	if Runtime(r, old) == nil {
+		t.Fatal("revocation withdrawn")
+	}
+	r = old.DeepCopy()
+	r.Spec.RevokedGenerations = []int64{2, 2}
+	if Runtime(r, nil) == nil {
+		t.Fatal("duplicate revocation accepted")
+	}
+	r = old.DeepCopy()
+	r.Spec.ApprovalRevision = 2
+	if Runtime(r, old) == nil {
+		t.Fatal("approvalRevision decreased")
+	}
+	r = old.DeepCopy()
+	r.Spec.ApprovalRevision, r.Spec.RevokedGenerations = 4, []int64{2, 3}
+	if err := Runtime(r, old); err != nil {
+		t.Fatalf("roll-forward reapproval rejected: %v", err)
+	}
+}
 func TestProfilePolicy(t *testing.T) {
 	base := &api.NodeProfile{ObjectMeta: metav1.ObjectMeta{Name: "web"}, Spec: api.NodeProfileSpec{NodePool: api.NodePool{Names: []string{"web"}, Key: "agentpool"}, RuntimeImages: []api.RuntimeEntry{{ID: "python-3.12"}}}}
 	if err := Profile(base, nil, nil); err != nil {

@@ -25,6 +25,10 @@ hooks:
 extra_css:
   - ../assets/css/theme.css
   - stylesheets/brewlet-docs.css
+extra_javascript:
+  - javascripts/mermaid.min.js
+  - javascripts/svg-pan-zoom.min.js
+  - javascripts/brewlet-mermaid.js
 extra:
   homepage: ../
 markdown_extensions:
@@ -34,7 +38,11 @@ markdown_extensions:
   - toc:
       permalink: true
   - pymdownx.details
-  - pymdownx.superfences
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: brewlet-mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
   - pymdownx.tabbed:
       alternate_style: true
   - pymdownx.highlight

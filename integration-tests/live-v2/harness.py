@@ -308,6 +308,7 @@ class Harness:
         self.runtime_images = {}
         self.runtime_paths = {}
         self.initial = {}
+        self.retired_languages = set()
         self.helpers = []
         self.command_index = 0
         self.phase = "initialization"
@@ -888,7 +889,7 @@ class Harness:
                   "--set-string", "provisioner.gc.grace=20s",
                   "--set-string", "provisioner.gc.sweepInterval=2s"],
                  timeout=240)
-        # Fail-open webhook availability is not proof of admission execution.
+        # Wait for the webhook itself before exercising admission.
         self.kubectl("-n", self.control_namespace, "rollout", "status",
                      "deployment/brewlet-admission", "--timeout=120s", timeout=150)
         self.wait_inventory_admission(self.runtime_images[self.probe_language]["before"])
@@ -902,6 +903,15 @@ class Harness:
             self.wait("approved inventory " + runtime_id, lambda rid=runtime_id:
                       any(c["type"] == "Approved" and c["status"] == "True" for c in
                           self.get("runtimeimage", rid).get("status", {}).get("conditions", [])))
+
+    def revision_pin_policy(self):
+        response = self.run([
+            "python3", ROOT / "integration-tests/pin_policy.py",
+            "--kubeconfig", self.kubeconfig,
+            "--admission-namespace", self.control_namespace,
+        ], timeout=120)
+        self.record("live API-server revision pin policy",
+                    {"output": response.stdout.strip()})
 
     def wait_inventory_admission(self, source):
         probe = {"apiVersion": API, "kind": "RuntimeImage",
@@ -1073,12 +1083,12 @@ class Harness:
         process = self.launch(language)
         return process.get("command") or getattr(self, "probe_executables", {})[language]
 
-    def pod(self, name, language, *, barrier=None, overrides=False, bound=False,
+    def pod(self, name, language, *, pin=None, overrides=False, bound=False,
             image=None, command=None, args=None):
         annotations = {"runtime-image.brewlet.sh/app": IDS[language]}
-        if barrier is not None:
+        if pin is not None:
             annotations["runtime-generation.brewlet.sh/" + IDS[language]] = (
-                barrier if isinstance(barrier, str) else json.dumps(barrier))
+                pin if isinstance(pin, str) else json.dumps(pin))
         container = {"name": "app", "image": self.app_images[language],
                      "imagePullPolicy": "Never",
                      "env": [{"name": "BREWLET_TEST_VALUE", "value": "pod-value"},
@@ -1225,6 +1235,17 @@ class Harness:
 
     def current(self, language):
         return json.loads(self.node_exec("cat", STORE + "/" + IDS[language] + "/current/metadata.json").stdout)
+
+    def runtime_image_pin(self, language):
+        inventory = self.get("runtimeimage", IDS[language])
+        metadata = inventory.get("metadata", {})
+        status = inventory.get("status", {})
+        generation = status.get("generation")
+        digest = status.get("digest")
+        require(metadata.get("uid") and isinstance(generation, int) and generation > 0 and digest,
+                "RuntimeImage has no approved generation to pin")
+        return {"id": IDS[language], "inventoryUID": metadata["uid"],
+                "generation": generation, "digest": digest}
 
     def lease(self, obj, container="app"):
         require_owned(obj, self.run_id)
@@ -1400,7 +1421,7 @@ class Harness:
             require_owned(obj, self.run_id, self.owned[("pod", self.namespace, name)])
             for status in obj.get("status", {}).get("containerStatuses", []):
                 require(not application_started(status),
-                        "unauthorized/below-barrier application actually started")
+                        "unauthorized/unpinned application actually started")
             events = self.get("events", namespace=self.namespace)["items"]
             text = "\n".join(e.get("message", "") for e in events
                              if e.get("involvedObject", {}).get("uid") == obj["metadata"]["uid"])
@@ -1467,20 +1488,27 @@ class Harness:
             versions[revision] = output.strip()
         return versions
 
-    def barriers_and_rotation(self):
+    def pins_and_rotation(self):
         metadata = self.initial[self.probe_language]["metadata"]
-        barrier = json.dumps({"id": IDS[self.probe_language],
-                              "inventoryUID": metadata["inventoryUID"],
-                              "generation": metadata["generation"]})[:-1]
-        for member in ('"generation"', '"generat\\u0069on"'):
-            duplicate = barrier + "," + member + ":1}"
-            pod = self.pod("admission-ambiguous-barrier", self.probe_language, barrier=duplicate)
-            response = self.kubectl("create", "--dry-run=server", "-f", "-",
-                                    input=json.dumps(pod), check=False)
-            require(response.returncode != 0 and "InvalidRuntimeGeneration" in response.stderr,
-                    "real admission accepted an ambiguous generation barrier or failed for another reason")
-        self.record("real admission rejects duplicate and escaped generation barrier members",
-                    {"inventoryUID": metadata["inventoryUID"]}, ["RUN-03", "OBS-04"])
+        status = self.get("runtimeimage", IDS[self.probe_language]).get("status", {})
+        expected = {"id": IDS[self.probe_language], "inventoryUID": metadata["inventoryUID"],
+                    "generation": metadata["generation"], "digest": metadata["sourceDigest"]}
+        require(status.get("generation") == expected["generation"]
+                and status.get("digest") == expected["digest"],
+                "initial runtime metadata is not the RuntimeImage's latest approved generation")
+        key = "runtime-generation.brewlet.sh/" + IDS[self.probe_language]
+        bogus = {"id": IDS[self.probe_language], "inventoryUID": "user-supplied-epoch",
+                 "generation": metadata["generation"] + 100, "digest": "sha256:" + "0" * 64}
+        pod = self.pod("admission-user-pin", self.probe_language, pin=bogus)
+        response = self.kubectl("create", "--dry-run=server", "-o", "json", "-f", "-",
+                                input=json.dumps(pod), check=False)
+        require(response.returncode == 0,
+                "real admission denied a standalone Pod instead of replacing its user-supplied pin")
+        admitted = json.loads(response.stdout).get("metadata", {}).get("annotations", {})
+        require(key in admitted and json.loads(admitted[key]) == expected,
+                "real admission kept a user-supplied pin instead of pinning the latest approved generation")
+        self.record("real admission replaces user-supplied pins with the latest approved generation pin",
+                    {"inventoryUID": metadata["inventoryUID"], "pin": expected}, ["RUN-03", "OBS-04"])
         # Bypass mutation to prove the shim rather than an admission-only denial.
         self.bypass_admission()
         try:
@@ -1498,25 +1526,33 @@ class Harness:
             self.apply(pod)
             self.no_start("root-supplementary-bound", "RootNotSupported", requirements=["SEC-02"])
             metadata = self.initial[self.probe_language]["metadata"]
+            digest = metadata["sourceDigest"]
             duplicate_generation = json.dumps({
                 "id": IDS[self.probe_language], "inventoryUID": metadata["inventoryUID"],
-                "generation": metadata["generation"] + 100})[:-1] + ',"generation":1}'
+                "generation": metadata["generation"] + 100, "digest": digest})[:-1] + ',"generation":1}'
             duplicate_id = ('{"id":"foreign","id":' + json.dumps(IDS[self.probe_language])
                             + ',"inventoryUID":' + json.dumps(metadata["inventoryUID"])
-                            + ',"generation":1}')
-            for name, barrier, reason in (
-                ("barrier-malformed", "{", "InvalidRuntimeGeneration"),
-                ("barrier-duplicate-generation", duplicate_generation, "InvalidRuntimeGeneration"),
-                ("barrier-duplicate-id", duplicate_id, "InvalidRuntimeGeneration"),
-                ("barrier-epoch", {"id": IDS[self.probe_language], "inventoryUID": "wrong-epoch",
-                                   "generation": metadata["generation"]}, "RuntimeImageEpochMismatch"),
-                ("barrier-future", {"id": IDS[self.probe_language], "inventoryUID": metadata["inventoryUID"],
-                                    "generation": metadata["generation"] + 100}, "RuntimeImageUpdating"),
+                            + ',"generation":1,"digest":' + json.dumps(digest) + '}')
+            for name, pin, reason in (
+                ("pin-missing", None, "RuntimeGenerationPinMissing"),
+                ("pin-malformed", "{", "InvalidRuntimeGeneration"),
+                ("pin-duplicate-generation", duplicate_generation, "InvalidRuntimeGeneration"),
+                ("pin-duplicate-id", duplicate_id, "InvalidRuntimeGeneration"),
+                ("pin-epoch", {"id": IDS[self.probe_language], "inventoryUID": "wrong-epoch",
+                               "generation": metadata["generation"], "digest": digest},
+                 "RuntimeImageEpochMismatch"),
+                ("pin-future", {"id": IDS[self.probe_language], "inventoryUID": metadata["inventoryUID"],
+                                "generation": metadata["generation"] + 100, "digest": digest},
+                 "RuntimeImageUpdating"),
             ):
-                self.apply(self.pod(name, self.probe_language, barrier=barrier, bound=True))
+                self.apply(self.pod(name, self.probe_language, pin=pin, bound=True))
                 self.no_start(name, reason, timeout=180)
         finally:
             self.restore_admission()
+        revision_pin_state = None
+        if self.pinned and self.scenario in ("complete", "pr"):
+            from revision_pins import begin as begin_revision_pins
+            revision_pin_state = begin_revision_pins(self, self.probe_language)
         for language in self.languages:
             old = self.initial[language]
             held_exec = self.start_held_exec(language)
@@ -1548,6 +1584,9 @@ class Harness:
                 return status
             rotation_status = self.wait(language + " actual participant rotation completion", rotation_complete)
             completed_at = rotation_status["rotationCompletedAt"]
+            if revision_pin_state and language == self.probe_language:
+                from revision_pins import rotate_and_rollback
+                rotate_and_rollback(self, revision_pin_state, metadata)
             require(self.node_exec("cat", STORE + "/" + IDS[language] + "/current/rootfs/.brewlet-source"
                                   ).stdout.strip() == metadata["sourceDigest"],
                     "rotated root marker does not match target source")
@@ -1565,14 +1604,18 @@ class Harness:
                     "exec silently moved onto newly rotated runtime")
             old_root = f"{STORE}/{IDS[language]}/{old['metadata']['inventoryUID']}/{old['metadata']['generation']}"
             self.node_exec("test", "-d", old_root + "/rootfs")
-            barrier = {"id": IDS[language], "inventoryUID": metadata["inventoryUID"],
-                       "generation": metadata["generation"]}
+            pin = {"id": IDS[language], "inventoryUID": metadata["inventoryUID"],
+                   "generation": metadata["generation"], "digest": metadata["sourceDigest"]}
             name = language + "-new"
-            self.apply(self.pod(name, language, barrier=barrier))
-            new_obj = self.wait(language + " replacement behind propagated generation barrier",
+            self.apply(self.pod(name, language))
+            new_obj = self.wait(language + " replacement pinned by admission to the rotated generation",
                                 lambda: self.ready(name))
-            require(self.lease(new_obj)["runtime"]["generation"] >= metadata["generation"],
-                    "new task lease is below its minimum generation")
+            admitted = new_obj["metadata"].get("annotations", {}).get(
+                "runtime-generation.brewlet.sh/" + IDS[language])
+            require(admitted is not None and json.loads(admitted) == pin,
+                    "admission did not pin the replacement to the rotated generation")
+            require(self.lease(new_obj)["runtime"]["generation"] == metadata["generation"],
+                    "new task lease does not run its pinned generation")
             require(self.exec(name, ["/bin/sh", "-ec",
                          "printf %s \"$BREWLET_RUNTIME_REVISION\""]).stdout == "after",
                     "new initial/exec task did not use the new runtime config")
@@ -1584,9 +1627,9 @@ class Harness:
             versions = self.rotated_vendor_versions(language, name)
             require(self.get("runtimeimage", IDS[language])["status"]["rotationCompletedAt"] == completed_at,
                     "rotation completion timestamp was rewritten for the same target")
-            self.record(language + " source rotation, unchanged app, retained task/exec lease, new barrier",
+            self.record(language + " source rotation, unchanged app, retained task/exec lease, new pin",
                         {"oldLease": old["lease"], "newLease": self.lease(new_obj),
-                         "rotation": rotation_status["rotation"], "rotationCompletedAt": completed_at,
+                         "pin": pin, "rotation": rotation_status["rotation"], "rotationCompletedAt": completed_at,
                          "heldExecRevision": "before", "application": self.app_images[language],
                          "vendorRuntimeVersions": versions},
                         ["LANG-02", "ROT-07", "LEASE-01", "PROF-05"])
@@ -1688,6 +1731,33 @@ class Harness:
         for language in self.languages:
             self.wait("eager ready before pin injection " + language,
                       lambda language=language: self.advertised(IDS[language], "ready"))
+
+        pin_key = "runtime-generation.brewlet.sh/" + IDS["python"]
+        response = self.kubectl(
+            "delete", "--raw", f"/apis/{API}/runtimeimages/{IDS['python']}", "-f", "-",
+            input=json.dumps({"apiVersion": "v1", "kind": "DeleteOptions", "dryRun": ["All"]}),
+            check=False)
+        require(response.returncode != 0 and "RuntimeImageReferenced" in response.stderr,
+                "API server did not refuse RuntimeImage deletion while workloads pin its generation")
+        self.record("real API server refuses RuntimeImage deletion while workloads pin generations",
+                    {"runtimeImage": IDS["python"], "deletionDenied": True}, ["INV-05"])
+
+        for pod in self.get("pods", namespace=self.namespace)["items"]:
+            if pin_key in pod.get("metadata", {}).get("annotations", {}):
+                require_owned(pod, self.run_id)
+                self.delete("pod", pod["metadata"]["name"], self.namespace)
+
+        def python_pins_remain():
+            for kind in ("pods", "replicasets", "controllerrevisions", "jobs"):
+                objects = self.get(kind, namespace=self.namespace)["items"]
+                if any(pin_key in obj.get("metadata", {}).get("annotations", {}) for obj in objects):
+                    return True
+            return False
+
+        self.wait("Python workload pins drain before runtime deletion",
+                  lambda: not python_pins_remain())
+        self.retired_languages.add("python")
+
         self.install_interceptor()
         key = "brewlet.sh/runtime." + IDS["python"]
         self.configure_interceptor([key], True)
@@ -1724,12 +1794,15 @@ class Harness:
         require(self.node_snapshot()["metadata"]["labels"].get(key) == "ready",
                 "provider-pinned label was not retained")
         for language in self.languages:
+            if language in self.retired_languages:
+                continue
             self.assert_report(self.http(language + "-old"), language, arguments=[], cwd="/app")
             require(self.lease(self.get("pod", language + "-old", self.namespace))
                     == self.initial[language]["lease"], "fencing disrupted a running lease")
         self.bypass_admission()
         try:
-            self.apply(self.pod("revoked-bound", "python", bound=True))
+            revoked_pin = self.runtime_image_pin("python")
+            self.apply(self.pod("revoked-bound", "python", pin=revoked_pin, bound=True))
             self.no_start("revoked-bound", "RuntimeImageRevoked", timeout=180)
         finally:
             self.restore_admission()
@@ -1751,23 +1824,33 @@ class Harness:
         self.configure_interceptor([], False)
 
     def production_cleanup(self):
-        # Active tasks must prevent root cleanup/claim release. Never remove a
-        # finalizer or invent cleanup receipts to make this assertion pass.
+        active_languages = [language for language in self.languages
+                            if language not in self.retired_languages]
         self.delete("nodeprofile", self.profile)
-        time.sleep(8)
-        obj = self.get("nodeprofile", self.profile)
-        require(obj["metadata"].get("deletionTimestamp") and obj["metadata"].get("finalizers"),
-                "profile cleanup released finalizers while runtime tasks were active")
-        require(self.node_snapshot()["metadata"]["labels"].get("brewlet.sh/owner-uid")
-                == self.owned[("nodeprofile", "", self.profile)],
-                "active task cleanup released the profile's claim")
-        for language in self.languages:
-            self.node_exec("test", "-d", f"{STORE}/{IDS[language]}/"
-                           f"{self.initial[language]['metadata']['inventoryUID']}/"
-                           f"{self.initial[language]['metadata']['generation']}/rootfs")
-            self.assert_report(self.http(language + "-old"), language, arguments=[], cwd="/app")
-        self.record("production profile deletion preserves active roots, finalizer and UID claim",
-                    {"profileUID": obj["metadata"]["uid"]}, ["LEASE-03", "OWN-02"])
+        if active_languages:
+            # Active tasks must prevent root cleanup/claim release. Never
+            # remove a finalizer or invent cleanup receipts to pass this check.
+            time.sleep(8)
+            obj = self.get("nodeprofile", self.profile)
+            require(obj["metadata"].get("deletionTimestamp") and obj["metadata"].get("finalizers"),
+                    "profile cleanup released finalizers while runtime tasks were active")
+            require(self.node_snapshot()["metadata"].get("labels", {}).get("brewlet.sh/owner-uid")
+                    == self.owned[("nodeprofile", "", self.profile)],
+                    "active task cleanup released the profile's claim")
+            for language in active_languages:
+                self.node_exec("test", "-d", f"{STORE}/{IDS[language]}/"
+                               f"{self.initial[language]['metadata']['inventoryUID']}/"
+                               f"{self.initial[language]['metadata']['generation']}/rootfs")
+                self.assert_report(self.http(language + "-old"), language, arguments=[], cwd="/app")
+            self.record("production profile deletion preserves active roots, finalizer and UID claim",
+                        {"profileUID": obj["metadata"]["uid"]}, ["LEASE-03", "OWN-02"])
+        else:
+            self.wait("production profile cleanup after all runtime tasks retire",
+                      lambda: self.get("nodeprofile", self.profile, absent=True) is None)
+            require(not self.node_snapshot()["metadata"].get("labels", {}).get("brewlet.sh/owner-uid"),
+                    "profile cleanup retained its claim after all runtime tasks retired")
+            self.record("production profile cleanup finalizes after all runtime tasks retire",
+                        {"nodeUID": self.node_uid}, ["OWN-02"])
         pods = self.get("pods", namespace=self.namespace)["items"]
         for pod in pods:
             require_owned(pod, self.run_id)
@@ -1925,10 +2008,14 @@ class Harness:
             self.install()
             if self.scenario in ("complete", "pr"):
                 self.phase = "api-admission-contract"
-                from admission_contract import exercise as verify_admission
+                from admission_contract import availability as verify_admission_availability, exercise as verify_admission
+                verify_admission_availability(self)
                 verify_admission(self)
                 from authority_checks import initial_fence
                 initial_fence(self)
+            if self.pinned and self.scenario in ("complete", "pr"):
+                self.phase = "revision-pin-policy"
+                self.revision_pin_policy()
             self.phase = "startup"
             self.startup()
             if self.scenario in ("complete", "pr"):
@@ -1940,7 +2027,7 @@ class Harness:
             with Observer(self) as observer:
                 self.application_execution()
                 self.phase = "rotation"
-                self.barriers_and_rotation()
+                self.pins_and_rotation()
                 self.phase = "observability"
                 observer.verify()
             if self.scenario in ("complete", "pr"):
