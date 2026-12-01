@@ -189,6 +189,12 @@ def rotate_and_rollback(h, state, target_metadata):
     deployment_annotations = restored["deployment"]["metadata"].get("annotations", {})
     require(not any(key.startswith((PIN_PREFIX, OWNER_PREFIX)) for key in deployment_annotations),
             "Deployment retained copied revision pin or owner annotations after rollout undo")
+    h.delete("deployment", state["name"], h.namespace)
+    h.wait("revision pin workload is removed", lambda:
+           h.get("deployment", state["name"], h.namespace, absent=True) is None)
+    h.wait("revision pin workload Pods are removed", lambda:
+           not any(pod.get("metadata", {}).get("labels", {}).get(APP) == state["name"]
+                   for pod in h.get("pods", namespace=h.namespace)["items"]))
     h.record("revision pin survives rotation, replacement, forward rollout and Deployment undo",
              {"deploymentUID": state["deploymentUID"],
               "generation1ReplicaSetUID": state["oldReplicaSetUID"],
