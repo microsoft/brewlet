@@ -617,7 +617,9 @@ The default run fails on any missing protocol, reason, transition or evidence:
   changes must leave deletion blocked and explicitly diagnosed. Permitting only
   the taint must result in a read-back-confirmed node-wide fence with the pinned
   label retained. Other IDs cannot newly schedule; any still-running workloads
-  and leases survive; a bound, admission-bypassing revoked start must fail closed.
+  and leases survive; a bound, admission-bypassing Pod with an explicit pin must
+  fail to start after the runtime ID is revoked during deletion. This probe
+  checks ID-level revocation, not a generation listed in `spec.revokedGenerations`.
 * Production profile deletion must retain roots, finalizers and the UID claim
   while actual workloads are active. Only after owned pods drain may root,
   finalizer and claim cleanup complete. No fake receipt, forced finalizer

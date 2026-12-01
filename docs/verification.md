@@ -21,6 +21,14 @@ arm64 runners. The real-node end-to-end suite covers:
   cleanup.
 - WebAssembly with Wasmtime and Spin.
 
+The PR E2E's revoked-start probe covers **runtime-ID-level revocation** during
+RuntimeImage deletion: after admission is bypassed, a bound Pod with an
+explicit generation pin must fail to start with `RuntimeImageRevoked`. It
+does not exercise **generation-specific revocation** through
+`spec.revokedGenerations`. Go component tests separately cover rejection of a
+revoked revision pin in admission and node-side resolution of a revoked
+generation; those tests are not real-node end-to-end evidence.
+
 Python is the only native-language qualification fixture. The Java (with the
 Maven producer), Node.js, .NET and PHP example fixtures each run the real-node
 runtime contract and a runtime rotation weekly against `main` in the
