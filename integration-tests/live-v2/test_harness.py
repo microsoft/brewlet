@@ -1065,7 +1065,7 @@ class CallbackOrderTests(ProjectWork):
         instance = self.harness(scenario=scenario, retain_on_failure=retain_on_failure,
                                 local_language=local_language, pinned=local_language is None)
         calls = []
-        for name in ("preflight", "provision_cluster", "prepare_images", "install",
+        for name in ("preflight", "provision_cluster", "prepare_images", "install", "revision_pin_policy",
                      "startup", "application_execution", "pins_and_rotation",
                      "pinned_revocation", "production_cleanup", "stop_helpers",
                      "diagnostics", "save"):
@@ -1121,7 +1121,8 @@ class CallbackOrderTests(ProjectWork):
             self.assertEqual(instance.execute(), 0)
         self.assertEqual(calls, [
             "preflight", "provision_cluster", "prepare_images", "bootstrap_delivery",
-            "install", "admission_contract", "initial_fence", "startup", "profile_cli", "observer_start", "application_execution", "pins_and_rotation",
+            "install", "admission_contract", "initial_fence", "revision_pin_policy",
+            "startup", "profile_cli", "observer_start", "application_execution", "pins_and_rotation",
             "observability", "observer_stop", "durable_generations", "protected_identity", "rotation_participants",
             "filesystem", "accounting", "delivery", "container_roles", "lifecycle",
             "control_edges", "pinned_revocation",
@@ -1146,7 +1147,7 @@ class CallbackOrderTests(ProjectWork):
         self.assertEqual(instance.result["selectedScenario"], "pr")
         self.assertFalse(instance.result["fullAcceptance"])
         for name in ("admission_contract", "initial_fence", "startup", "profile_cli", "application_execution",
-                     "pins_and_rotation", "observability", "durable_generations",
+                     "revision_pin_policy", "pins_and_rotation", "observability", "durable_generations",
                      "protected_identity", "pinned_revocation", "production_cleanup", "destroy"):
             self.assertIn(name, calls)
         self.assertLess(calls.index("durable_generations"), calls.index("protected_identity"))
@@ -1323,6 +1324,7 @@ class CallbackOrderTests(ProjectWork):
         for required in ("bootstrap_delivery", "startup", "application_execution",
                          "pins_and_rotation", "observability", "production_cleanup", "destroy"):
             self.assertIn(required, calls)
+        self.assertNotIn("revision_pin_policy", calls)
         for omitted in ("control_edges", "before_cleanup", "after_cleanup", "pinned_revocation",
                         "accounting", "delivery", "maven_node", "container_roles", "lifecycle"):
             self.assertNotIn(omitted, calls)

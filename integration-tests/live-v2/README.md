@@ -42,7 +42,10 @@ with `pr`, the real Python baseline (`harness.py --scenario pr`, verified with
 `qualify.py --verify-pr`): admission/startup, the `brewlet k8s profile` CLI
 (list, status, create, add-runtime, remove-runtime and delete against the live
 operator and admission webhook), execution, rotations,
-observability, operator restart, protected CRI identity and normal cleanup.
+observability, operator restart, protected CRI identity and normal cleanup. It
+also checks API-server pin-policy enforcement and a real Deployment revision
+across runtime rotation, Pod replacement, forward rollout and undo to the
+retained ReplicaSet with its original generation pin.
 Python is the only qualification fixture; PR, full and promotion validation
 never build or install the Java, Node.js, .NET or PHP toolchains. The receipt
 records `selectedLanguages` and a gap for the node-wide fallback fence against

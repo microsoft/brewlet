@@ -903,6 +903,15 @@ class Harness:
                       any(c["type"] == "Approved" and c["status"] == "True" for c in
                           self.get("runtimeimage", rid).get("status", {}).get("conditions", [])))
 
+    def revision_pin_policy(self):
+        response = self.run([
+            "python3", ROOT / "integration-tests/pin_policy.py",
+            "--kubeconfig", self.kubeconfig,
+            "--admission-namespace", self.control_namespace,
+        ], timeout=120)
+        self.record("live API-server revision pin policy",
+                    {"output": response.stdout.strip()})
+
     def wait_inventory_admission(self, source):
         probe = {"apiVersion": API, "kind": "RuntimeImage",
                  "metadata": {"name": "webhook-ready-" + self.run_id},
@@ -1528,6 +1537,10 @@ class Harness:
                 self.no_start(name, reason, timeout=180)
         finally:
             self.restore_admission()
+        revision_pin_state = None
+        if self.pinned and self.scenario in ("complete", "pr"):
+            from revision_pins import begin as begin_revision_pins
+            revision_pin_state = begin_revision_pins(self, self.probe_language)
         for language in self.languages:
             old = self.initial[language]
             held_exec = self.start_held_exec(language)
@@ -1559,6 +1572,9 @@ class Harness:
                 return status
             rotation_status = self.wait(language + " actual participant rotation completion", rotation_complete)
             completed_at = rotation_status["rotationCompletedAt"]
+            if revision_pin_state and language == self.probe_language:
+                from revision_pins import rotate_and_rollback
+                rotate_and_rollback(self, revision_pin_state, metadata)
             require(self.node_exec("cat", STORE + "/" + IDS[language] + "/current/rootfs/.brewlet-source"
                                   ).stdout.strip() == metadata["sourceDigest"],
                     "rotated root marker does not match target source")
@@ -1944,6 +1960,9 @@ class Harness:
                 verify_admission(self)
                 from authority_checks import initial_fence
                 initial_fence(self)
+            if self.pinned and self.scenario in ("complete", "pr"):
+                self.phase = "revision-pin-policy"
+                self.revision_pin_policy()
             self.phase = "startup"
             self.startup()
             if self.scenario in ("complete", "pr"):

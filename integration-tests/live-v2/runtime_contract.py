@@ -102,7 +102,10 @@ def protected_identity(h):
                       observed, ["RUN-02"])
         h.bypass_admission()
         try:
-            pod = h.pod("forged-artifact-hints", h.probe_language, bound=True)
+            metadata = h.current(h.probe_language)
+            pin = {"id": IDS[h.probe_language], "inventoryUID": metadata["inventoryUID"],
+                   "generation": metadata["generation"], "digest": metadata["sourceDigest"]}
+            pod = h.pod("forged-artifact-hints", h.probe_language, pin=pin, bound=True)
             pod["metadata"]["annotations"].update({"brewlet.sh/artifact-container": "untrusted",
                  "brewlet.sh/artifact-ref": "untrusted.invalid/app@sha256:" + "0" * 64,
                  "brewlet.sh/artifact-digest": "sha256:" + "0" * 64})
