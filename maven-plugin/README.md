@@ -45,6 +45,11 @@ to select another layout for both goals,
 or `-Dbrewlet.launch=/path/to/launch.json` for an authoritative hand-written
 descriptor. The producer never supplies a platform default.
 
+Set `-Dbrewlet.verbose=true` or configure `<verbose>true</verbose>` in the
+plugin's POM configuration to log each external command, with its executable
+and arguments, before it runs. This is disabled by default and applies to
+both `build` and `push`. Environment variables are not logged.
+
 The producer packages the project JAR as `/app/app.jar`, copies resolved
 compile/runtime dependencies byte-for-byte into `/app/lib`, and generates
 ordinary Java classpath argv. Both libraries and the application are ordinary

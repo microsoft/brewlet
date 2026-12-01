@@ -53,6 +53,14 @@ Omit `push` to build only. Both goals use the OCI layout
 it. Pass `--store target/brewlet/oci` when you use that build with the CLI,
 for example with `brewlet run` or `brewlet inspect`.
 
+Add `-Dbrewlet.verbose=true` (or `<verbose>true</verbose>` in the plugin's
+POM configuration) to log every external command before it runs, including
+the executable and all arguments. This applies to both `build` and `push`
+and defaults to `false`. Arguments containing spaces or shell-special
+characters are quoted for readability; execution still uses an argument
+array, not a shell. Environment variables, including registry credentials,
+are not logged.
+
 ### `build`
 
 Package the project before invoking the goal in the same Maven command:
@@ -88,6 +96,7 @@ option `javaArgs` is POM configuration, not a `-D` property.
 | `image` | `brewlet.image` | No | None | Image reference. |
 | `platforms` | `brewlet.platforms` | No | None | Explicit platform list, such as `linux/amd64,linux/arm64`. |
 | `executable` | `brewlet.executable` | Yes | `brewlet` | CLI executable or path. |
+| `verbose` | `brewlet.verbose` | Yes | `false` | Log external commands before execution. |
 | `store` | `brewlet.store` | Yes | `target/brewlet/oci` | Output OCI layout directory. |
 | `launch` | `brewlet.launch` | Yes | Generated descriptor | Path to an authoritative version-1 launch descriptor. The plugin validates it but does not rewrite it. |
 | `mainClass` | `brewlet.mainClass` | Yes | JAR's `Main-Class`, if present | Main class for the generated descriptor. |
@@ -138,6 +147,7 @@ mvn sh.brewlet:brewlet-maven-plugin:0.13.1:push \
 | --- | --- | --- | --- | --- |
 | `image` | `brewlet.image` | No | None | Image reference to upload, which must be the one `build` used. |
 | `executable` | `brewlet.executable` | Yes | `brewlet` | CLI executable or path. |
+| `verbose` | `brewlet.verbose` | Yes | `false` | Log external commands before execution. |
 | `store` | `brewlet.store` | Yes | `target/brewlet/oci` | Source OCI layout directory, normally the one `build` wrote. |
 
 `push` verifies the layout and copies its bytes unchanged, so the pushed
