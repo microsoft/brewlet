@@ -24,6 +24,7 @@ import (
 )
 
 const pinKey = "runtime-generation.brewlet.sh/python-3.12"
+const ownerKey = "runtime-owner.brewlet.sh/python-3.12"
 
 func replicaSet(t *testing.T, c client.Client, name string, annotations map[string]string) *appsv1.ReplicaSet {
 	t.Helper()
@@ -62,11 +63,9 @@ func podPinOf(t *testing.T, p *corev1.Pod) node.Pin {
 	return pin
 }
 
-func pinWithOwner(t *testing.T, p *corev1.Pod, ownerUID string) string {
+func pinsWithOwner(t *testing.T, p *corev1.Pod, ownerUID string) map[string]string {
 	t.Helper()
-	pin := podPinOf(t, p)
-	pin.OwnerUID = ownerUID
-	return encodePin(pin)
+	return map[string]string{pinKey: encodePin(podPinOf(t, p)), ownerKey: ownerUID}
 }
 
 // addGeneration approves a newer generation of python-3.12.
@@ -129,7 +128,7 @@ func TestRevisionPinIsPersistedAndReusedAcrossNewerGenerations(t *testing.T) {
 	if rs.Annotations[pinKey] != p.Annotations[pinKey] {
 		t.Fatal("revision pin was not persisted")
 	}
-	if got := podPinOf(t, p).OwnerUID; got != string(rs.UID) {
+	if got := rs.Annotations[ownerKey]; got != string(rs.UID) {
 		t.Fatalf("revision pin owner UID = %q, want %q", got, rs.UID)
 	}
 
@@ -195,7 +194,7 @@ func TestClosedRuntimeAllowsExistingRevisionAndSameWorkloadRollout(t *testing.T)
 		m, p := setup(t)
 		c := m.Reader.(client.Client)
 		closeRuntime(t, c)
-		rs := replicaSet(t, c, "web-existing", map[string]string{pinKey: pinWithOwner(t, p, "uid-web-existing")})
+		rs := replicaSet(t, c, "web-existing", pinsWithOwner(t, p, "uid-web-existing"))
 		ownedBy(p, "ReplicaSet", "apps/v1", rs)
 		if err := m.Pin(context.Background(), p, "default", false); err != nil || podPinOf(t, p).Generation != 7 {
 			t.Fatalf("existing revision pin did not remain usable: %v", err)
@@ -215,7 +214,7 @@ func TestClosedRuntimeAllowsExistingRevisionAndSameWorkloadRollout(t *testing.T)
 				dep := deployment(t, c, "web")
 				owner = dep
 				current = &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "web-new", UID: "rs-new"}}
-				previous = &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "web-old", UID: "rs-old", Annotations: map[string]string{pinKey: pinWithOwner(t, p, string(owner.GetUID()))}}}
+				previous = &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "web-old", UID: "rs-old", Annotations: pinsWithOwner(t, p, string(owner.GetUID()))}}
 				kind, apiVersion := "Deployment", "apps/v1"
 				if scenario == "rollout" {
 					kind, apiVersion = "Rollout", "argoproj.io/v1alpha1"
@@ -229,7 +228,7 @@ func TestClosedRuntimeAllowsExistingRevisionAndSameWorkloadRollout(t *testing.T)
 				}
 				owner = ss
 				current = &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: "web-new", UID: "rev-new"}}
-				previous = &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: "web-old", UID: "rev-old", Annotations: map[string]string{pinKey: pinWithOwner(t, p, string(owner.GetUID()))}}}
+				previous = &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: "web-old", UID: "rev-old", Annotations: pinsWithOwner(t, p, string(owner.GetUID()))}}
 				revisionOwnedBy(current, "StatefulSet", "apps/v1", owner)
 				revisionOwnedBy(previous, "StatefulSet", "apps/v1", owner)
 				if err := c.Create(context.Background(), current); err != nil {
@@ -269,16 +268,15 @@ func TestClosedRuntimeRequiresSameWorkloadAndInventoryEpoch(t *testing.T) {
 			closeRuntime(t, c)
 			owner := deployment(t, c, "web")
 			priorOwner := client.Object(owner)
-			previousPin := p.Annotations[pinKey]
 			if scenario == "different workload" {
 				priorOwner = deployment(t, c, "other")
 			}
-			previousPin = pinWithOwner(t, p, string(priorOwner.GetUID()))
+			previousPins := pinsWithOwner(t, p, string(priorOwner.GetUID()))
 			if scenario == "different inventory epoch" {
-				previousPin = strings.Replace(previousPin, `"inventory"`, `"other-epoch"`, 1)
+				previousPins[pinKey] = strings.Replace(previousPins[pinKey], `"inventory"`, `"other-epoch"`, 1)
 			}
 			current := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "web-new", UID: "rs-new"}}
-			previous := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "web-old", UID: "rs-old", Annotations: map[string]string{pinKey: previousPin}}}
+			previous := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "web-old", UID: "rs-old", Annotations: previousPins}}
 			revisionOwnedBy(current, "Deployment", "apps/v1", owner)
 			revisionOwnedBy(previous, "Deployment", "apps/v1", priorOwner)
 			if err := c.Create(context.Background(), current); err != nil {
@@ -303,7 +301,7 @@ func TestClosedRuntimeRejectsReplicaSetAdoptedByDifferentController(t *testing.T
 	closeRuntime(t, c)
 	oldOwner := deployment(t, c, "web")
 	newOwner := deployment(t, c, "web-recreated")
-	rs := replicaSet(t, c, "web-old", map[string]string{pinKey: pinWithOwner(t, p, string(oldOwner.UID))})
+	rs := replicaSet(t, c, "web-old", pinsWithOwner(t, p, string(oldOwner.UID)))
 	revisionOwnedBy(rs, "Deployment", "apps/v1", newOwner)
 	if err := c.Update(ctx, rs); err != nil {
 		t.Fatal(err)
@@ -314,33 +312,36 @@ func TestClosedRuntimeRejectsReplicaSetAdoptedByDifferentController(t *testing.T
 	}
 }
 
-func TestClosedRuntimeRejectsLegacyRevisionPinWithoutOwnerUID(t *testing.T) {
+func TestClosedRuntimeRejectsRevisionPinWithoutOwnerBinding(t *testing.T) {
 	m, p := setup(t)
 	c := m.Reader.(client.Client)
 	closeRuntime(t, c)
-	rs := replicaSet(t, c, "web-legacy", map[string]string{pinKey: p.Annotations[pinKey]})
+	rs := replicaSet(t, c, "web-unbound", map[string]string{pinKey: p.Annotations[pinKey]})
 	ownedBy(p, "ReplicaSet", "apps/v1", rs)
 	if err := m.Pin(context.Background(), p, "default", false); err == nil || !strings.HasPrefix(err.Error(), "RuntimeImageClosed:") {
 		t.Fatalf("closed runtime reused a pin without owner UID: %v", err)
 	}
 }
 
-func TestOpenRuntimeBindsLegacyRevisionPinToOwnerUID(t *testing.T) {
-	m, p := setup(t)
-	c := m.Reader.(client.Client)
-	rs := replicaSet(t, c, "web-legacy", map[string]string{pinKey: p.Annotations[pinKey]})
-	ownedBy(p, "ReplicaSet", "apps/v1", rs)
-	if err := m.Pin(context.Background(), p, "default", false); err != nil {
-		t.Fatal(err)
-	}
-	if got := podPinOf(t, p).OwnerUID; got != string(rs.UID) {
-		t.Fatalf("Pod pin owner UID = %q, want %q", got, rs.UID)
-	}
-	if err := c.Get(context.Background(), client.ObjectKeyFromObject(rs), rs); err != nil {
-		t.Fatal(err)
-	}
-	if got := rs.Annotations[pinKey]; got != p.Annotations[pinKey] {
-		t.Fatalf("legacy revision pin was not rebound: got %s, Pod has %s", got, p.Annotations[pinKey])
+func TestOpenRuntimeRebindsOwnerWithoutChangingGenerationPin(t *testing.T) {
+	for _, owner := range []string{"", "old-owner"} {
+		t.Run(owner, func(t *testing.T) {
+			m, p := setup(t)
+			c := m.Reader.(client.Client)
+			original := p.Annotations[pinKey]
+			rs := replicaSet(t, c, "web-adopted", map[string]string{pinKey: original, ownerKey: owner})
+			addGeneration(t, c, 8)
+			ownedBy(p, "ReplicaSet", "apps/v1", rs)
+			if err := m.Pin(context.Background(), p, "default", false); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Get(context.Background(), client.ObjectKeyFromObject(rs), rs); err != nil {
+				t.Fatal(err)
+			}
+			if rs.Annotations[ownerKey] != string(rs.UID) || rs.Annotations[pinKey] != original || p.Annotations[pinKey] != original {
+				t.Fatalf("rebind changed pin or failed to bind owner: %v", rs.Annotations)
+			}
+		})
 	}
 }
 
@@ -353,7 +354,7 @@ func TestClosedRuntimeListsReplicaSetsOncePerAdmissionRequest(t *testing.T) {
 	current := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "web-new", UID: "rs-new"}}
 	previous := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{
 		Name: "web-old", UID: "rs-old",
-		Annotations: map[string]string{pinKey: pinWithOwner(t, p, string(owner.UID))},
+		Annotations: pinsWithOwner(t, p, string(owner.UID)),
 	}}
 	revisionOwnedBy(current, "Deployment", "apps/v1", owner)
 	revisionOwnedBy(previous, "Deployment", "apps/v1", owner)
@@ -455,7 +456,7 @@ func TestConcurrentRevisionPinIsAdopted(t *testing.T) {
 	c := m.Reader.(client.WithWatch)
 	rs := replicaSet(t, c, "web-1", nil)
 	ownedBy(p, "ReplicaSet", "apps/v1", rs)
-	winner := pinWithOwner(t, p, string(rs.UID))
+	winner := pinsWithOwner(t, p, string(rs.UID))
 	addGeneration(t, c, 8)
 	raced := false
 	m.Writer = interceptor.NewClient(c, interceptor.Funcs{Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
@@ -463,13 +464,13 @@ func TestConcurrentRevisionPinIsAdopted(t *testing.T) {
 			raced = true
 			other := new(appsv1.ReplicaSet)
 			_ = cl.Get(ctx, client.ObjectKeyFromObject(obj), other)
-			other.Annotations = map[string]string{pinKey: winner}
+			other.Annotations = winner
 			_ = cl.Update(ctx, other)
 			return apierrors.NewConflict(schema.GroupResource{Group: "apps", Resource: "replicasets"}, obj.GetName(), fmt.Errorf("stale"))
 		}
 		return cl.Patch(ctx, obj, patch, opts...)
 	}})
-	if err := m.Pin(ctx, p, "default", false); err != nil || p.Annotations[pinKey] != winner {
+	if err := m.Pin(ctx, p, "default", false); err != nil || p.Annotations[pinKey] != winner[pinKey] {
 		t.Fatalf("racing Pod did not adopt the winning revision pin: %v %s", err, p.Annotations[pinKey])
 	}
 }
@@ -490,12 +491,17 @@ func TestCreateHandlerPatchesPodPin(t *testing.T) {
 
 func TestDeploymentPinHandlerDropsRolloutUndoPins(t *testing.T) {
 	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "app", Annotations: map[string]string{
-		pinKey: `{"id":"python-3.12","generation":1}`, "deployment.kubernetes.io/revision": "3"}}}
+		pinKey: `{"id":"python-3.12","generation":1}`, ownerKey: "copied-owner", "deployment.kubernetes.io/revision": "3"}}}
 	raw, _ := json.Marshal(d)
 	resp := DeploymentPinHandler{}.Handle(context.Background(), webhook.Request{AdmissionRequest: admissionv1.AdmissionRequest{
 		Operation: admissionv1.Update, Object: runtime.RawExtension{Raw: raw}}})
-	if !resp.Allowed || len(resp.Patches) != 1 || resp.Patches[0].Operation != "remove" ||
-		resp.Patches[0].Path != "/metadata/annotations/runtime-generation.brewlet.sh~1python-3.12" {
+	if !resp.Allowed || len(resp.Patches) != 2 {
 		t.Fatalf("response = %+v", resp)
+	}
+	for _, patch := range resp.Patches {
+		if patch.Operation != "remove" || (patch.Path != "/metadata/annotations/runtime-generation.brewlet.sh~1python-3.12" &&
+			patch.Path != "/metadata/annotations/runtime-owner.brewlet.sh~1python-3.12") {
+			t.Fatalf("unexpected patch: %+v", patch)
+		}
 	}
 }

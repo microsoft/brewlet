@@ -868,7 +868,7 @@ constraint; the new revision's first Pod is pinned by admission as below.
 
 **Generation pins.** Every Brewlet Pod carries an admission-owned
 `runtime-generation.brewlet.sh/<runtime-id>` pin,
-`{"id":"java-21","inventoryUID":"<UID>","ownerUID":"<workload UID>","generation":7,"digest":"sha256:<64 hex>"}`,
+`{"id":"java-21","inventoryUID":"<UID>","generation":7,"digest":"sha256:<64 hex>"}`,
 for each selected runtime, propagated by CRI to the shim. Admission (§9)
 discards any user-supplied pin on Pod CREATE. For a Pod whose controller
 owner is a ReplicaSet (including Argo Rollouts and any other controller),
@@ -877,18 +877,20 @@ recorded on that revision object; if none exists, it pins the current allocated
 generation in `status.history` when it is not revoked, then records the pin on
 the revision with a conditional write, so every later Pod of that revision,
 including scale-out, replacement, and rollback Pods, receives the same
-generation and workload UID. A ReplicaSet uses its controlling owner's UID (or
+generation. The revision also carries a separate admission-owned
+`runtime-owner.brewlet.sh/<runtime-id>` annotation containing the workload UID.
+A ReplicaSet uses its controlling owner's UID (or
 its own UID when it has no controller); a ControllerRevision uses its
 controller UID; a Job uses its own UID. While `spec.admission` is `Closed`,
-existing pins are reusable only when their owner UID matches the current
-workload. A new ReplicaSet may receive a pin only if another retained ReplicaSet owned by
-the same controller UID and has a valid pin for the same runtime ID and
+existing pins are reusable only when their owner binding matches the current
+workload. A new ReplicaSet may receive a pin only if another retained ReplicaSet
+owned by the same controller UID has a valid pin for the same runtime ID and
 inventory UID; this includes Argo Rollouts. StatefulSet and DaemonSet
 ControllerRevisions use the same rule. New Jobs, standalone Pods, and revisions
-without a retained same-workload pin are denied with `RuntimeImageClosed`. Pins
-created before owner UIDs were recorded cannot be reused while closed; reopen
-admission before restarting or rolling those workloads so their pins can be
-rebound. If a retained pin refers to a revoked or unavailable generation while
+without a retained same-workload pin are denied with `RuntimeImageClosed`.
+Revisions without an owner binding cannot be reused while closed; reopen
+admission before restarting or rolling those workloads to record their owner.
+If a retained pin refers to a revoked or unavailable generation while
 admission is closed, reopen admission to allow a new revision to pin the
 approved target. Admission fails closed rather than falling back to an older
 generation when the current target is revoked.
@@ -896,16 +898,23 @@ A pin from another epoch is denied with `RuntimeImageEpochMismatch`, a revoked
 one with `RuntimeImageRevoked`, one no longer in history (or with no approved
 generation) with `RuntimeGenerationUnavailable`, and malformed or contradictory
 values with `InvalidRuntimeGeneration`. A chart ValidatingAdmissionPolicy denies
-setting or changing pin annotations in the metadata of Pods, workloads, and
-revision objects by anyone except the admission service account, so pins cannot
-be forged after admission. Admission may add a missing revision pin, or rewrite
-an existing one only to rebind its owner UID while admission is `Open`; it
-changes no other metadata. The policy does not inspect Pod templates; a pin
+setting or changing pin and owner annotations in the metadata of Pods, workloads,
+and revision objects by anyone except the admission service account, so pins
+cannot be forged after admission. Existing generation pins cannot be rewritten
+or removed even by admission. While `spec.admission` is `Open`, admission may
+rebind the separate owner annotation after adoption without changing the pin:
+the adopted revision keeps its original generation, not the current target.
+The policy restricts admission to adding missing pins and binding owners on
+existing ReplicaSets, ControllerRevisions and Jobs; each new or changed binding must match the
+revision's controlling owner UID (or its own UID for Jobs and standalone
+ReplicaSets). It disallows changes to workload content, labels, owner references
+and finalizers by admission. The policy does not inspect Pod templates; a pin
 annotation placed in a template is inert because admission discards
 user-supplied pins on every Pod CREATE. Because `kubectl rollout undo` copies a
 ReplicaSet's annotations onto its Deployment, a mutating webhook strips pin
-annotations from Deployment CREATE and UPDATE requests before the policy runs;
-the restored ReplicaSet keeps its own pin.
+and owner annotations from Deployment CREATE and UPDATE requests before the
+policy runs; the restored ReplicaSet keeps its own pin. Deployments never retain
+this revision metadata, so removal is allowed even if it was previously stored.
 
 The shim enforces the pin independently of admission. A selected runtime
 without a pin fails with `RuntimeGenerationPinMissing`; a malformed value with

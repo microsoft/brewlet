@@ -93,6 +93,20 @@ the tagged commit before publishing. Strict promotion qualification
 
 ## Contributors: local checks
 
+The revision-pin policy has API-server CEL evaluation tests in the Go suite.
+To exercise the installed policy on a dedicated Kubernetes cluster, including
+service-account impersonation, immutable pins, owner rebinding and Deployment
+rollback annotation stripping, run:
+
+```sh
+python3 integration-tests/pin_policy.py \
+  --kubeconfig /path/to/isolated-kubeconfig --admission-namespace brewlet
+```
+
+This requires Brewlet admission installed from the checkout and permission to
+impersonate its service account. It creates and removes an invocation-owned
+namespace; it verifies API enforcement, not node execution.
+
 Set up a development checkout as described in
 [CONTRIBUTING.md](../CONTRIBUTING.md), then run:
 

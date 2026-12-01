@@ -139,7 +139,7 @@ webhooks:
     failurePolicy: Fail
     matchConditions:
       - name: runtime-generation-pin
-        expression: has(object.metadata.annotations) && object.metadata.annotations.exists(k, k.startsWith('runtime-generation.brewlet.sh/'))
+        expression: has(object.metadata.annotations) && object.metadata.annotations.exists(k, k.startsWith('runtime-generation.brewlet.sh/') || k.startsWith('runtime-owner.brewlet.sh/'))
     timeoutSeconds: 5
     clientConfig:
       caBundle: {{ $bundle }}

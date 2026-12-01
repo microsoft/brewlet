@@ -14,6 +14,9 @@ const (
 	// RuntimeGenerationPrefix keys the exact pin admission records on a
 	// workload revision and its Pods. Only admission writes it.
 	RuntimeGenerationPrefix = "runtime-generation.brewlet.sh/"
+	// RuntimeOwnerPrefix binds a retained revision pin to its current workload.
+	// It is separate so rebinding cannot change the immutable generation pin.
+	RuntimeOwnerPrefix = "runtime-owner.brewlet.sh/"
 	// RuntimeRolloutPrefix keys the pod-template trigger that creates a new
 	// workload revision for a runtime update. It never pins a generation.
 	RuntimeRolloutPrefix = "runtime-rollout.brewlet.sh/"

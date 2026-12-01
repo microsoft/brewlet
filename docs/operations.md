@@ -81,8 +81,9 @@ created. Scale-out, replacement and rollback Pods of that revision reuse the
 pin, so a rotation never mixes generations inside one revision. `kubectl
 rollout undo` returns to the previous revision's generation, which nodes
 reinstall on demand if needed. kubectl copies the restored ReplicaSet's pin
-annotation onto the Deployment; Brewlet admission removes it from the
-Deployment and prints a warning, while the ReplicaSet keeps its pin. `status.history` retains the latest 32
+and owner annotations onto the Deployment; Brewlet admission removes them from
+the Deployment and prints a warning, while the ReplicaSet keeps its pin.
+`status.history` retains the latest 32
 generations plus every older generation referenced by a retained workload
 revision. Older unreferenced entries may be pruned and can no longer be started.
 `status.unavailableRollbackTargets` lists up to 256 unavailable revisions. If
@@ -136,10 +137,14 @@ ReplicaSets owned by any controller (including Deployments and Argo Rollouts),
 StatefulSets and DaemonSets may create a new revision on the closed runtime
 only when a retained revision of that same controller UID has a pin for the
 same runtime ID and inventory epoch. New workloads, standalone Pods, new Jobs,
-and recreated controllers are denied with `RuntimeImageClosed`. Pins created
-before owner UIDs were recorded cannot be reused while closed; reopen admission
-before restarting or rolling those workloads so their pins can be rebound to
-the current owner. If all retained revisions carrying a valid pin are
+and recreated controllers are denied with `RuntimeImageClosed`. Revisions
+without an owner binding cannot be reused while closed; reopen admission
+before restarting or rolling those workloads to record their owner.
+Ownership is stored separately in
+`runtime-owner.brewlet.sh/<runtime-id>` on the revision, so rebinding after
+adoption preserves the exact generation pin, even if a newer generation is
+available. Generation pins cannot be changed or removed, including by the
+admission service account. If all retained revisions carrying a valid pin are
 deleted, the workload is treated as new. Reopen admission with:
 
 ```sh

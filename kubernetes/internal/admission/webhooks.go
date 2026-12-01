@@ -59,7 +59,8 @@ func (h *PodHandler) Handle(ctx context.Context, req webhook.Request) webhook.Re
 	return resp.WithWarnings(warnings...)
 }
 
-// DeploymentPinHandler drops runtime generation pins from Deployments.
+// DeploymentPinHandler drops revision pin and owner metadata from Deployments,
+// without changing Pod template annotations.
 // `kubectl rollout undo` copies the target ReplicaSet's annotations onto the
 // Deployment; the ReplicaSet keeps its own pin, so the copy is discarded rather
 // than letting the immutable-pin policy reject the rollback (§7.3).
@@ -74,7 +75,7 @@ func (DeploymentPinHandler) Handle(_ context.Context, req webhook.Request) webho
 	annotations, _ := meta["annotations"].(map[string]any)
 	removed := 0
 	for k := range annotations {
-		if strings.HasPrefix(k, workload.RuntimeGenerationPrefix) {
+		if strings.HasPrefix(k, workload.RuntimeGenerationPrefix) || strings.HasPrefix(k, workload.RuntimeOwnerPrefix) {
 			delete(annotations, k)
 			removed++
 		}
@@ -87,7 +88,7 @@ func (DeploymentPinHandler) Handle(_ context.Context, req webhook.Request) webho
 		return webhook.Errored(http.StatusInternalServerError, err)
 	}
 	return webhook.PatchResponseFromRaw(req.Object.Raw, data).WithWarnings(
-		"runtime-generation.brewlet.sh/ annotations were removed from the Deployment; pins live on its ReplicaSets")
+		"runtime generation pin and owner annotations were removed from the Deployment; pins live on its ReplicaSets")
 }
 
 type InventoryHandler struct {
