@@ -1514,6 +1514,39 @@ class CallbackOrderTests(ProjectWork):
         self.assertEqual(instance.result["outcome"], "failed")
 
 
+class ProductionCleanupTests(unittest.TestCase):
+    def test_retired_runtime_tasks_allow_profile_cleanup_to_finalize(self):
+        state = {"nodeprofile": {"metadata": {"labels": {}}}}
+
+        def get(kind, name=None, namespace=None, absent=False):
+            if kind == "pods":
+                return {"items": []}
+            if kind in ("nodeprofile", "runtimeimage"):
+                return None if absent else state["nodeprofile"]
+            raise AssertionError("unexpected resource: " + kind)
+
+        instance = SimpleNamespace(
+            languages=["python"], retired_languages={"python"}, profile="profile",
+            namespace="workloads", node_uid=NODE_UID,
+            owned={("nodeprofile", "", "profile"): "profile-uid"},
+            get=mock.Mock(side_effect=get), delete=mock.Mock(),
+            wait=mock.Mock(side_effect=lambda _, predicate: self.assertTrue(predicate())),
+            node_snapshot=mock.Mock(return_value={"metadata": {"labels": {}}}),
+            node_exec=mock.Mock(return_value=SimpleNamespace(returncode=0)),
+            record=mock.Mock(), result={})
+
+        h.Harness.production_cleanup(instance)
+
+        instance.delete.assert_any_call("nodeprofile", "profile")
+        instance.record.assert_any_call(
+            "production profile cleanup finalizes after all runtime tasks retire",
+            {"nodeUID": NODE_UID}, ["OWN-02"])
+        instance.record.assert_any_call(
+            "production cleanup drains workloads before root/finalizer/claim release",
+            {"nodeUID": NODE_UID}, ["OWN-02", "LEASE-03"])
+        self.assertTrue(instance.result["productionCleanupVerified"])
+
+
 class WaitTests(unittest.TestCase):
     def clock(self):
         now = [0.0]

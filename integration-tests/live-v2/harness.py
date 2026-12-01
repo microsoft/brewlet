@@ -1824,25 +1824,33 @@ class Harness:
         self.configure_interceptor([], False)
 
     def production_cleanup(self):
-        # Active tasks must prevent root cleanup/claim release. Never remove a
-        # finalizer or invent cleanup receipts to make this assertion pass.
-        self.delete("nodeprofile", self.profile)
-        time.sleep(8)
-        obj = self.get("nodeprofile", self.profile)
-        require(obj["metadata"].get("deletionTimestamp") and obj["metadata"].get("finalizers"),
-                "profile cleanup released finalizers while runtime tasks were active")
-        require(self.node_snapshot()["metadata"]["labels"].get("brewlet.sh/owner-uid")
-                == self.owned[("nodeprofile", "", self.profile)],
-                "active task cleanup released the profile's claim")
         active_languages = [language for language in self.languages
                             if language not in self.retired_languages]
-        for language in active_languages:
-            self.node_exec("test", "-d", f"{STORE}/{IDS[language]}/"
-                           f"{self.initial[language]['metadata']['inventoryUID']}/"
-                           f"{self.initial[language]['metadata']['generation']}/rootfs")
-            self.assert_report(self.http(language + "-old"), language, arguments=[], cwd="/app")
-        self.record("production profile deletion preserves active roots, finalizer and UID claim",
-                    {"profileUID": obj["metadata"]["uid"]}, ["LEASE-03", "OWN-02"])
+        self.delete("nodeprofile", self.profile)
+        if active_languages:
+            # Active tasks must prevent root cleanup/claim release. Never
+            # remove a finalizer or invent cleanup receipts to pass this check.
+            time.sleep(8)
+            obj = self.get("nodeprofile", self.profile)
+            require(obj["metadata"].get("deletionTimestamp") and obj["metadata"].get("finalizers"),
+                    "profile cleanup released finalizers while runtime tasks were active")
+            require(self.node_snapshot()["metadata"].get("labels", {}).get("brewlet.sh/owner-uid")
+                    == self.owned[("nodeprofile", "", self.profile)],
+                    "active task cleanup released the profile's claim")
+            for language in active_languages:
+                self.node_exec("test", "-d", f"{STORE}/{IDS[language]}/"
+                               f"{self.initial[language]['metadata']['inventoryUID']}/"
+                               f"{self.initial[language]['metadata']['generation']}/rootfs")
+                self.assert_report(self.http(language + "-old"), language, arguments=[], cwd="/app")
+            self.record("production profile deletion preserves active roots, finalizer and UID claim",
+                        {"profileUID": obj["metadata"]["uid"]}, ["LEASE-03", "OWN-02"])
+        else:
+            self.wait("production profile cleanup after all runtime tasks retire",
+                      lambda: self.get("nodeprofile", self.profile, absent=True) is None)
+            require(not self.node_snapshot()["metadata"].get("labels", {}).get("brewlet.sh/owner-uid"),
+                    "profile cleanup retained its claim after all runtime tasks retired")
+            self.record("production profile cleanup finalizes after all runtime tasks retire",
+                        {"nodeUID": self.node_uid}, ["OWN-02"])
         pods = self.get("pods", namespace=self.namespace)["items"]
         for pod in pods:
             require_owned(pod, self.run_id)
