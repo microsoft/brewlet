@@ -44,8 +44,15 @@ tutorial doesn't touch your existing clusters.
 # tutorial-step: setup
 WORK="$(mktemp -d)"
 ARCH="$(docker info --format '{{.Architecture}}' | sed 's/x86_64/amd64/; s/aarch64/arm64/')"
+CLUSTER="brewlet-$(basename "$WORK" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')"
+REGISTRY_NAME="$CLUSTER-registry"
+CLUSTER_CREATED=0
+REGISTRY_ID=""
 export KUBECONFIG="$WORK/kubeconfig"
 ```
+
+The random cluster and registry names let this tutorial coexist with other
+local clusters and registries.
 
 ## 3. Create the cluster and local registry
 
@@ -55,7 +62,7 @@ host settings, which the local registry below needs:
 
 ```sh
 # tutorial-step: create cluster
-cat <<EOF | DOCKER_DEFAULT_PLATFORM="linux/$ARCH" kind create cluster --name brewlet --config -
+if cat <<EOF | DOCKER_DEFAULT_PLATFORM="linux/$ARCH" kind create cluster --name "$CLUSTER" --config -
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 containerdConfigPatches:
@@ -63,6 +70,12 @@ containerdConfigPatches:
   [plugins."io.containerd.grpc.v1.cri".registry]
     config_path = "/etc/containerd/certs.d"
 EOF
+then
+  CLUSTER_CREATED=1
+else
+  echo "Cluster creation failed; stop the tutorial." >&2
+  false
+fi
 ```
 
 Setting `DOCKER_DEFAULT_PLATFORM` for this command runs the node with the same
@@ -76,26 +89,67 @@ an available host port, bound only to loopback:
 
 ```sh
 # tutorial-step: registry
-docker run -d --name brewlet-registry --network kind \
-  --platform "linux/$ARCH" --publish 127.0.0.1::5000 \
-  registry@sha256:ddf754342cfc8acc51a56d5d0ab6af06826461864460636d8bd5c546dab2a7b8
-REGISTRY="$(docker port brewlet-registry 5000/tcp)"
-curl -fsS --max-time 5 --retry 10 --retry-connrefused --retry-delay 1 "http://$REGISTRY/v2/"
+registry_ready() {
+  REGISTRY_ATTEMPT=0
+  while [ "$REGISTRY_ATTEMPT" -lt 11 ]; do
+    REGISTRY_ATTEMPT=$((REGISTRY_ATTEMPT + 1))
+    if REGISTRY_STATUS="$(curl -fsS --max-time 5 -o /dev/null -w '%{http_code}' "http://$REGISTRY/v2/")"; then
+      if [ "$REGISTRY_STATUS" = 200 ]; then return 0; fi
+      REGISTRY_CURL_EXIT=0
+    else
+      REGISTRY_CURL_EXIT=$?
+    fi
+    case "$REGISTRY_CURL_EXIT:$REGISTRY_STATUS" in
+      7:*|28:*|52:*|55:*|56:*|22:408|22:429|22:500|22:502|22:503|22:504)
+        if [ "$REGISTRY_ATTEMPT" -lt 11 ]; then sleep 1; continue; fi ;;
+    esac
+    echo "Registry readiness failed after $REGISTRY_ATTEMPT attempt(s) (curl exit $REGISTRY_CURL_EXIT, HTTP $REGISTRY_STATUS)." >&2
+    docker logs "$REGISTRY_ID" >&2 || echo "Could not read registry logs." >&2
+    return 1
+  done
+}
 
-for NODE in $(kind get nodes --name brewlet); do
-  docker exec "$NODE" mkdir -p "/etc/containerd/certs.d/$REGISTRY"
-  cat <<EOF | docker exec -i "$NODE" cp /dev/stdin "/etc/containerd/certs.d/$REGISTRY/hosts.toml"
-[host."http://brewlet-registry:5000"]
+if REGISTRY_ID="$(docker run -d --name "$REGISTRY_NAME" --network kind \
+  --platform "linux/$ARCH" --publish 127.0.0.1::5000 \
+  registry@sha256:ddf754342cfc8acc51a56d5d0ab6af06826461864460636d8bd5c546dab2a7b8)"; then
+  if REGISTRY="$(docker port "$REGISTRY_ID" 5000/tcp)" && registry_ready; then
+    for NODE in $(kind get nodes --name "$CLUSTER"); do
+      docker exec "$NODE" mkdir -p "/etc/containerd/certs.d/$REGISTRY"
+      cat <<EOF | docker exec -i "$NODE" cp /dev/stdin "/etc/containerd/certs.d/$REGISTRY/hosts.toml"
+[host."http://$REGISTRY_NAME:5000"]
   capabilities = ["pull", "resolve"]
 EOF
-done
+    done
+  else
+    echo "Registry setup failed; stop the tutorial." >&2
+    false
+  fi
+else
+  echo "Registry creation failed; stop the tutorial." >&2
+  false
+fi
 ```
 
 The CLI reaches the registry through `$REGISTRY` on your machine. Inside each
-node, containerd maps that same image authority to `brewlet-registry:5000` on
+node, containerd maps that same image authority to `$REGISTRY_NAME:5000` on
 the Docker network; a node's loopback address is not your machine's loopback
 address. This follows [kind's local registry setup](https://kind.sigs.k8s.io/docs/user/local-registry/).
 Configure every new or recreated node the same way.
+
+Readiness retries transient connection and HTTP errors for at most 11 attempts.
+If it fails, stop and inspect the reported error and registry logs before
+cleaning up the resources created so far. Before installing Brewlet, you can
+remove the successfully created cluster and registry with:
+
+```sh
+if [ "$CLUSTER_CREATED" = 1 ]; then kind delete cluster --name "$CLUSTER"; fi
+if [ -n "$REGISTRY_ID" ]; then docker rm -f "$REGISTRY_ID"; fi
+rm -rf "$WORK"
+```
+
+If cluster creation failed, inspect any resources left behind before removing
+them; the tutorial does not assume it owns a pre-existing cluster with that name.
+After installing Brewlet, follow the normal cleanup in step 9 instead.
 
 This registry has no authentication or TLS. Use it only on a trusted local
 Docker network for this disposable tutorial, not for production. The public
@@ -243,7 +297,7 @@ EOF
 kubectl expose deployment hello --port=8000
 kubectl rollout status deployment/hello --timeout=5m
 SERVICE_IP="$(kubectl get service hello -o jsonpath='{.spec.clusterIP}')"
-docker exec brewlet-control-plane curl -fsS --max-time 5 --retry 5 --retry-connrefused "http://$SERVICE_IP:8000/"
+docker exec "$CLUSTER-control-plane" curl -fsS --max-time 5 --retry 5 --retry-connrefused "http://$SERVICE_IP:8000/"
 ```
 
 The response shows Python 3.11.2, supplied by the node, and the runtime's UID,
@@ -282,7 +336,7 @@ Python 3.11.2:
 
 ```sh
 # tutorial-step: old-pod
-docker exec brewlet-control-plane curl -s "http://$SERVICE_IP:8000/"
+docker exec "$CLUSTER-control-plane" curl -s "http://$SERVICE_IP:8000/"
 ```
 
 Now restart the Deployment. The replacement Pod uses the new runtime, with the same
@@ -296,7 +350,7 @@ if kubectl wait runtimeimage/python --for=condition=RotationComplete --timeout=1
   kubectl rollout restart deployment/hello &&
   kubectl rollout status deployment/hello --timeout=5m &&
   kubectl wait runtimeimage/python --for=condition=OldGenerationTasks=false --timeout=2m &&
-  docker exec brewlet-control-plane curl -fsS --max-time 5 --retry 5 --retry-connrefused "http://$SERVICE_IP:8000/"
+  docker exec "$CLUSTER-control-plane" curl -fsS --max-time 5 --retry 5 --retry-connrefused "http://$SERVICE_IP:8000/"
 else
   echo "Runtime rotation is incomplete or has excluded nodes; refusing to restart. Current status:" >&2
   brewlet k8s runtime status python
@@ -318,8 +372,8 @@ kubectl delete deployment hello
 kubectl delete nodeprofile local --timeout=10m
 kubectl delete runtimeimage python
 helm uninstall brewlet --namespace brewlet
-kind delete cluster --name brewlet
-docker rm -f brewlet-registry
+if [ "$CLUSTER_CREATED" = 1 ]; then kind delete cluster --name "$CLUSTER"; fi
+if [ -n "$REGISTRY_ID" ]; then docker rm -f "$REGISTRY_ID"; fi
 rm -rf "$WORK"
 ```
 
