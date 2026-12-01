@@ -55,20 +55,30 @@ compile/runtime dependencies byte-for-byte into `/app/lib`, and generates
 ordinary Java classpath argv. Both libraries and the application are ordinary
 app payload, staged in separate app layers to allow independent caching.
 `brewlet.module` selects a JPMS module and uses `/app/mods` for libraries.
-`javaArgs` is an optional plugin configuration list.
-`javaArgs` are explicit application argv, not runtime tuning injected by
-core. No runtime ID is inferred from the Maven JVM. Duplicate library filenames,
-unresolved artifacts and symlink producer inputs are rejected.
+The generated `command` defaults to an empty list, leaving Java execution to
+the runtime image's `ENTRYPOINT`. Application teams must match that runtime's
+documented invocation. Configure the POM's `process.command` list explicitly
+(for example `java`) when the runtime requires an executable in the application
+command; this does not replace the runtime `ENTRYPOINT`.
 
-Optional Java conveniences:
+The optional POM `process.args` list supplies launcher arguments before the
+generated classpath/module arguments. Both lists belong under `<process>`,
+default to empty and are ignored when `brewlet.launch` is supplied. Each accepts
+either repeated `<arg>` elements or a scalar for one token, such as
+`<command>java</command>`. Configure an absolute `process.workingDir` (default
+`/app`) and ordered `process.env` entries with `<name>` and `<value>` to set
+the process working directory and environment defaults. Environment names
+must be unique and cannot be `PATH`; Kubernetes environment variables can
+override them. These defaults are stored in the application artifact, so do
+not use them for secrets. All process settings are ignored when
+`brewlet.launch` is supplied. See the [Maven plugin reference](../docs/maven-plugin.md)
+for a complete POM example.
 
-- `brewlet.appCdsArchive=/path/to/app.jsa` copies a prebuilt AppCDS archive
-  (regular, non-symlink file; its mtime is preserved) into the application
-  layer as `/app/app.jsa` and adds `-XX:SharedArchiveFile=/app/app.jsa
-  -Xshare:auto` to the generated argv, after `javaArgs`. Runtime rotations
-  change the JDK build, so the archive is best-effort. A hand-written
-  `brewlet.launch` still receives the file but is never rewritten; it must
-  reference `/app/app.jsa` itself.
+No JVM tuning or runtime ID is inferred from the Maven JVM. Duplicate library
+filenames, unresolved artifacts and symlink producer inputs are rejected. For
+additional files such as CDS archives or agents, use the generic CLI's
+`--layer` option and configure `launch.json` explicitly.
+
 The plugin does not build Java, install a runtime, generate workload manifests,
 choose pod annotations, access Kubernetes, or apply deployments.
 Applications still declare their runtime image ID in reviewed Kubernetes YAML.
@@ -77,7 +87,8 @@ Applications still declare their runtime image ID in reviewed Kubernetes YAML.
 
 Build and test with `mvn -B -q -f maven-plugin/pom.xml verify`.
 `JavaProducerTest` and `MojoContractTest` cover split app layers, duplicate
-filenames, descriptor authority, AppCDS and goal execution with a recording CLI.
+filenames, launch configuration, descriptor authority and goal execution with
+a recording CLI.
 `ConformanceTest` requires every case in `../conformance/artifact-v1.json`
 to pass the Java evaluator.
 

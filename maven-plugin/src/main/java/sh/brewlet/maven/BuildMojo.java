@@ -28,11 +28,58 @@ public final class BuildMojo extends AbstractJavaMojo {
     @Parameter(property = "brewlet.mainClass")
     private String mainClass;
 
+    /** Process configuration for the generated launch descriptor. */
     @Parameter
-    private List<String> javaArgs = new ArrayList<>();
+    private ProcessConfiguration process = new ProcessConfiguration();
 
-    @Parameter(property = "brewlet.appCdsArchive")
-    private File appCdsArchive;
+    /** Maven configuration matching the launch descriptor's process object. */
+    public static final class ProcessConfiguration {
+        /** Downstream command tokens after the runtime image ENTRYPOINT; empty by default. */
+        private ArgumentList command = new ArgumentList();
+
+        /** Launcher arguments before the generated classpath or module arguments. */
+        private ArgumentList args = new ArgumentList();
+
+        /** Absolute working directory for the application process. */
+        private TextValue workingDir = new TextValue("/app");
+
+        /** Ordered environment defaults for the application process. */
+        private List<EnvironmentEntry> env = new ArrayList<>();
+    }
+
+    /** One environment variable in the generated launch descriptor. */
+    public static final class EnvironmentEntry {
+        private String name;
+        private TextValue value;
+    }
+
+    /** Accepts a scalar or repeated arg elements without splitting individual tokens. */
+    public static final class ArgumentList {
+        private final List<String> values = new ArrayList<>();
+
+        public ArgumentList() {}
+
+        public ArgumentList(String value) {
+            values.add(value);
+        }
+
+        public void setArg(TextValue value) {
+            values.add(value.text);
+        }
+    }
+
+    /** Retains explicitly empty values when Maven binds the configuration. */
+    public static final class TextValue {
+        private final String text;
+
+        public TextValue() {
+            this("");
+        }
+
+        public TextValue(String text) {
+            this.text = text;
+        }
+    }
 
     @Override
     public void execute() throws MojoExecutionException {
@@ -47,10 +94,6 @@ public final class BuildMojo extends AbstractJavaMojo {
             for (String platform : platforms) {
                 ArtifactContract.parsePlatform(platform);
             }
-            if (launch != null && appCdsArchive != null) {
-                getLog().info("brewlet.launch is authoritative; it must reference " + JavaProducer.APP_CDS_PATH
-                        + " itself to use the attached AppCDS archive");
-            }
             Path output = output();
             List<Path> dependencies = new ArrayList<>();
             for (Artifact artifact : project.getArtifacts()) {
@@ -61,10 +104,15 @@ public final class BuildMojo extends AbstractJavaMojo {
                     dependencies.add(artifact.getFile().toPath());
                 }
             }
+            List<ArtifactContract.Env> environment = process.env.stream()
+                    .map(entry -> new ArtifactContract.Env(entry.name,
+                            entry.value == null ? null : entry.value.text))
+                    .toList();
             JavaProducer.Prepared prepared = JavaProducer.prepare(new JavaProducer.Inputs(
                     application.getFile().toPath(), dependencies,
                     launch == null ? null : launch.toPath(), mainClass, module,
-                    javaArgs, appCdsArchive == null ? null : appCdsArchive.toPath()), output);
+                    process.command.values, process.args.values,
+                    process.workingDir.text, environment), output);
             run(JavaProducer.command(executable, image, layout(), platforms, prepared));
         } catch (IOException | IllegalArgumentException failure) {
             throw new MojoExecutionException("Brewlet Java producer failed: " + failure.getMessage(), failure);

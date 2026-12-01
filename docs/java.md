@@ -443,7 +443,10 @@ match your layout.
 The optional [Maven producer](applications.md#optional-maven-producer)
 automates exactly this case. It copies the project JAR to `/app/app.jar`,
 resolved dependencies to `/app/lib`, and generates classpath (or JPMS module)
-arguments:
+arguments. Its generated `command` is empty by default, for a runtime whose
+entrypoint already launches Java. Configure the plugin's `process.command`
+list when the runtime needs an explicit executable; the application team must match
+the selected runtime's invocation contract:
 
 ```sh
 mvn package sh.brewlet:brewlet-maven-plugin:0.13.1:build \
@@ -884,8 +887,9 @@ Spring Boot's extracted layout and Quarkus' fast-jar both work with AppCDS
 caches. An archive is only valid for the exact JDK build that created it, so
 generate it with the platform's runtime image and expect it to be ignored after
 a runtime rotation. Keep `-Xshare:auto` so a stale archive degrades to a
-slower start rather than a failure. The Maven plugin's
-`brewlet.appCdsArchive` option packages a prebuilt archive for thin JARs.
+slower start rather than a failure. Package the archive as ordinary application
+payload, for example with `--layer ./cds:/app` when `./cds` contains `app.jsa`,
+and include its flags explicitly in `launch.json`.
 
 ### Java agents
 

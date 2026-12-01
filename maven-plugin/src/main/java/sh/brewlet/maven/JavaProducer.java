@@ -19,24 +19,14 @@ import java.util.jar.JarFile;
 /** Java project knowledge stops at this producer; descriptors are checked with the Java contract before the CLI runs. */
 final class JavaProducer {
     record Inputs(Path jar, List<Path> dependencies, Path launch, String mainClass,
-                  String module, List<String> javaArgs, Path appCdsArchive) {
-        Inputs(Path jar, List<Path> dependencies, Path launch, String mainClass,
-               String module, List<String> javaArgs) {
-            this(jar, dependencies, launch, mainClass, module, javaArgs, null);
-        }
-    }
-    static final String APP_CDS_PATH = "/app/app.jsa";
+                  String module, List<String> command, List<String> args,
+                  String workingDir, List<ArtifactContract.Env> env) {}
     record Prepared(Path launch, Path application, Path dependencies, String dependencyTarget) {}
 
     static Prepared prepare(Inputs inputs, Path output) throws IOException {
         requireFile(inputs.jar());
         Path app = Files.createDirectory(output.resolve("application"));
         Files.copy(inputs.jar(), app.resolve("app.jar"), StandardCopyOption.COPY_ATTRIBUTES);
-        if (inputs.appCdsArchive() != null) {
-            requireFile(inputs.appCdsArchive());
-            // COPY_ATTRIBUTES keeps the archive mtime, which AppCDS validates at startup.
-            Files.copy(inputs.appCdsArchive(), app.resolve("app.jsa"), StandardCopyOption.COPY_ATTRIBUTES);
-        }
         Path dependencies = null;
         if (!inputs.dependencies().isEmpty()) {
             dependencies = Files.createDirectory(output.resolve("dependencies"));
@@ -65,10 +55,7 @@ final class JavaProducer {
                     }
                 }
             }
-            List<String> args = new ArrayList<>(inputs.javaArgs());
-            if (inputs.appCdsArchive() != null) {
-                args.addAll(List.of("-XX:SharedArchiveFile=" + APP_CDS_PATH, "-Xshare:auto"));
-            }
+            List<String> args = new ArrayList<>(inputs.args());
             if (inputs.module() != null && !inputs.module().isBlank()) {
                 args.addAll(List.of("--module-path", "/app/app.jar:/app/mods", "--module",
                         inputs.module() + (mainClass == null ? "" : "/" + mainClass)));
@@ -80,8 +67,25 @@ final class JavaProducer {
             }
             Map<String, Object> descriptor = new LinkedHashMap<>();
             descriptor.put("schemaVersion", 1);
-            descriptor.put("process", Map.of("command", List.of("java"),
-                    "args", args, "workingDir", "/app"));
+            Map<String, Object> process = new LinkedHashMap<>();
+            process.put("command", inputs.command());
+            process.put("args", args);
+            process.put("workingDir", inputs.workingDir());
+            if (!inputs.env().isEmpty()) {
+                List<Map<String, String>> environment = new ArrayList<>();
+                for (ArtifactContract.Env variable : inputs.env()) {
+                    Map<String, String> entry = new LinkedHashMap<>();
+                    if (variable.name() != null) {
+                        entry.put("name", variable.name());
+                    }
+                    if (variable.value() != null) {
+                        entry.put("value", variable.value());
+                    }
+                    environment.add(entry);
+                }
+                process.put("env", environment);
+            }
+            descriptor.put("process", process);
             launch = output.resolve("launch.json");
             new ObjectMapper().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
                     .writerWithDefaultPrettyPrinter().writeValue(launch.toFile(), descriptor);
