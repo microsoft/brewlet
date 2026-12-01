@@ -15,6 +15,38 @@ from harness import Failure
 
 
 class ActivationFixtureTests(unittest.TestCase):
+    def signal_harness(self, *, logs=None, task_id="owned-task", exit_code=42):
+        script = ("trap 'exit 42' TERM; printf 'runc-signal-ready\\n'; "
+                  "while :; do sleep 1; done")
+        argv = ["/bin/sh", "-ec", script]
+        expected = ("brewlet-runtime-entrypoint argv="
+                    + json.dumps(argv, separators=(",", ":")) + "\nrunc-signal-ready\n")
+        pod = {"spec": {"containers": [{"readinessProbe": {}}]}}
+        running = {"metadata": {"name": "runc-signal"}}
+        terminal = {"status": {"containerStatuses": [{
+            "containerID": "containerd://" + task_id,
+            "state": {"terminated": {"exitCode": exit_code}},
+        }]}}
+        h = SimpleNamespace(
+            namespace="owned-namespace",
+            exec=Mock(return_value=SimpleNamespace(returncode=37, stdout="runc-exec-output\n")),
+            record=Mock(), pod=Mock(return_value=pod), apply=Mock(),
+            ready=Mock(return_value=running), lease=Mock(return_value={"taskID": "owned-task"}),
+            kubectl=Mock(side_effect=[SimpleNamespace(stdout=output)
+                                      for output in (logs if logs is not None else [expected, expected])]),
+            node_exec=Mock(), get=Mock(side_effect=lambda *args, **kwargs:
+                                     None if kwargs.get("absent") else terminal),
+            delete=Mock())
+
+        def wait(description, predicate):
+            result = predicate()
+            if not result:
+                raise Failure(description)
+            return result
+
+        h.wait = Mock(side_effect=wait)
+        return h, pod, argv, expected
+
     def test_exec_lifecycle_proof_requires_exact_nonzero_code_and_output(self):
         for code, output in ((0, "runc-exec-output\n"), (37, "wrong"), (42, "runc-exec-output\n")):
             h = SimpleNamespace(exec=Mock(return_value=SimpleNamespace(returncode=code, stdout=output)),
@@ -22,6 +54,40 @@ class ActivationFixtureTests(unittest.TestCase):
             with self.subTest(code=code, output=output), self.assertRaisesRegex(Failure, "nonzero exit code"):
                 runc_lifecycle(h, "owned-survivor")
             h.record.assert_not_called()
+
+    def test_signal_probe_runs_shell_through_runtime_entrypoint(self):
+        h, pod, argv, _ = self.signal_harness()
+        runc_lifecycle(h, "owned-survivor")
+
+        h.pod.assert_called_once_with("runc-signal", "python", command=argv[:1], args=argv[1:])
+        self.assertEqual(pod["spec"]["restartPolicy"], "Never")
+        self.assertNotIn("readinessProbe", pod["spec"]["containers"][0])
+        h.node_exec.assert_called_once_with(
+            "ctr", "-n", "k8s.io", "tasks", "kill", "--signal", "SIGTERM", "owned-task")
+        h.record.assert_any_call(
+            "actual delegated initial process receives SIGTERM and preserves logs and exit code",
+            {"taskID": "owned-task", "exitCode": 42}, ["RUN-09"])
+
+    def test_signal_probe_rejects_wrong_or_changed_wrapper_and_application_logs(self):
+        _, _, _, expected = self.signal_harness()
+        for logs in ([expected.replace('"/bin/sh"', '"python3"'), expected],
+                     [expected.replace("runc-signal-ready\n", ""), expected],
+                     [expected, expected + "extra output\n"]):
+            with self.subTest(logs=logs):
+                h, _, _, _ = self.signal_harness(logs=logs)
+                with self.assertRaises(Failure):
+                    runc_lifecycle(h, "owned-survivor")
+                if logs[0] != expected:
+                    h.node_exec.assert_not_called()
+                self.assertEqual(h.record.call_count, 1)
+
+    def test_signal_probe_rejects_changed_task_identity_or_exit_status(self):
+        for changes in ({"task_id": "different-task"}, {"exit_code": 0}):
+            with self.subTest(changes=changes):
+                h, _, _, _ = self.signal_harness(**changes)
+                with self.assertRaises(Failure):
+                    runc_lifecycle(h, "owned-survivor")
+                self.assertEqual(h.record.call_count, 1)
 
     def test_invalid_runtime_changes_only_explicit_env_not_root_layers_or_original(self):
         with TemporaryDirectory() as work:
