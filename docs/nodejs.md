@@ -13,8 +13,9 @@ Dependencies must be included as ordinary files in the application image.
 Brewlet does not run npm, discover a package entrypoint or rewrite module
 resolution.
 
-An update starts new Pods; it never replaces modules inside a running Node.js
-process. See [concepts](concepts.md) and the
+New workload revisions pin the current approved runtime generation; replacement
+Pods of an existing revision keep its pin. A runtime rotation never replaces
+modules inside a running Node.js process. See [concepts](concepts.md) and the
 [launch descriptor](reference.md#launch-descriptor) for the execution model.
 The runtime root is also read-only, so temporary files and caches need
 [explicit writable volumes](resources.md#probes-exec-files-and-shutdown).

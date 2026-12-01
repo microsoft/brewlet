@@ -173,10 +173,10 @@ brewlet k8s doctor --namespace brewlet</pre>
   --dry-run
 brewlet k8s runtime remove python-3.13 --dry-run</pre>
         <p class="note">Review rotation, then repeat without <code>--dry-run</code> and add <code>--yes</code>. Application bytes are unchanged; running tasks are not hot-patched.</p>
-        <div class="generation" aria-label="After rotation, existing tasks retain generation one; new tasks use generation two">
-          <div><strong>generation 1</strong>Existing tasks retain their lease</div>
+        <div class="generation" aria-label="After rotation, existing revisions retain generation one for their Pods; new revisions pin generation two">
+          <div><strong>generation 1</strong>Existing revisions keep their pin, including replacements</div>
           <svg class="connector" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17M13 5l7 7-7 7" fill="none" stroke="#6f4e37" stroke-width="2"/></svg>
-          <div class="next"><strong>generation 2</strong>New tasks use the approved runtime</div>
+          <div class="next"><strong>generation 2</strong>New revisions pin the approved runtime</div>
         </div>
         <h3>Compare approved + observed generations</h3>
         <pre>brewlet k8s runtime status python-3.13 -o json \

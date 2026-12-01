@@ -23,8 +23,11 @@ is renewed only after the node rechecks approval and ownership.
 1. Update `spec.source.image` on the `RuntimeImage` to the new digest, keeping
    the same ID.
 2. Each node validates and installs the new generation.
-3. New containers use the new generation. Running containers keep the
-   generation they started with until they are replaced.
+3. New workload revisions pin the new generation. Pods of an existing
+   revision—including replacements and scale-out Pods—keep that revision's
+   pin, and a rollback reuses the previous revision's pin while it remains
+   retained and authorized. Running containers keep their generation until
+   they exit.
 
 Rotation alone does not restart running applications. To have Brewlet restart
 them, enable `operator.rotationRestarts.enabled` in the chart and opt in each
@@ -39,8 +42,8 @@ metadata:
 
 The operator restarts a workload by setting the
 `runtime-rollout.brewlet.sh/<id>` trigger annotation on its Pod template, so
-the workload's own rollout strategy replaces its Pods with a new revision that
-admission pins to the new generation. It does not delete Pods
+the workload's own rollout strategy creates a new revision that admission pins
+to the new generation. It does not delete Pods
 or change update strategies. By default it restarts up to five workloads at
 once, with a ten-minute progress deadline per workload. Workloads using
 `OnDelete` are reported as not applicable. Paused or partitioned rollouts, and
@@ -111,10 +114,30 @@ allocates a new generation rather than un-revoking the old one.
 kubectl get rs,controllerrevisions,jobs,pods -A -o json | \
   jq -r '.items[] | select(.metadata.annotations["runtime-generation.brewlet.sh/java-21"]) |
     "\(.kind) \(.metadata.namespace)/\(.metadata.name) \(.metadata.annotations["runtime-generation.brewlet.sh/java-21"])"'
-kubectl patch runtimeimage java-21 --type merge \
-  -p '{"spec":{"revokedGenerations":[7]}}'
+(
+  set -eu
+  runtime=java-21
+  generation=7
+  snapshot=$(kubectl get runtimeimage "$runtime" -o json)
+  patch=$(printf '%s\n' "$snapshot" | jq -ce --argjson generation "$generation" '
+    [
+      {op: "test", path: "/metadata/uid", value: .metadata.uid},
+      {op: "test", path: "/metadata/resourceVersion",
+       value: .metadata.resourceVersion},
+      {op: "add", path: "/spec/revokedGenerations",
+       value: ((.spec.revokedGenerations // []) + [$generation] | unique)}
+    ]')
+  kubectl patch runtimeimage "$runtime" --type=json -p "$patch"
+)
 kubectl get runtimeimage java-21 -o jsonpath='{.status.unavailableRollbackTargets}'
 ```
+
+The patch preserves prior entries and avoids adding duplicates, including when
+`spec.revokedGenerations` is absent. Its UID and resource-version tests reject
+the update if the RuntimeImage was recreated or changed after the read. If a
+test fails, inspect the latest object and references, confirm that the target
+generation still belongs to the intended RuntimeImage UID, then rerun the
+read-and-patch block. Do not retry the stale patch or remove its tests.
 
 `status.unavailableRollbackTargets`, `RollbackTargetUnavailable` events and
 `brewlet_runtime_unavailable_rollback_targets` list retained revisions whose

@@ -78,8 +78,9 @@ launch time:
   matching or flag parsing.
 - **Runtime patching without application rebuilds.** Because pods name an ID
   rather than a digest, a platform team rotates the digest behind
-  `python-3.12` once; new containers pick up the patched runtime as their nodes
-  converge, without touching application repositories or manifests.
+  `python-3.12` without touching application repositories or manifests. New
+  workload revisions pin the newly approved generation; Pods of an existing
+  revision keep their pinned generation as nodes converge.
 - **Shared runtime pages.** One read-only runtime root per ID per node is shared by
   every container that uses it, preserving Brewlet's density and pull-cost
   benefits across ecosystems.
@@ -599,11 +600,17 @@ spec:
 - The provisioner installs each generation under
   `/opt/brewlet/runtimes/<id>/<inventory-uid>/<generation>/` read-only and atomically flips
   `/opt/brewlet/runtimes/<id>/current` once extraction and validation succeed.
-- **New containers** always resolve the `current` generation at `Create`.
-  **Running containers** keep the generation they started on; the shim holds a
-  durable, root-owned lease record binding the container/task identity to the
-  inventory UID and generation for the task lifetime. Lease acquisition,
-  `current` resolution, and collection share a per-ID lock. Shim restart
+- At `Create`, a container in an admitted Brewlet Pod resolves the generation
+  in that Pod's admission-owned pin, not the `current` symlink. Admission pins
+  each workload revision to the current approved generation; replacement,
+  scale-out, and rollback Pods of that revision reuse its pin while it remains
+  retained and authorized (§9). A pinned non-current generation is installed
+  when needed; `current` identifies the provisioner's approved target, not a
+  per-container selector. **Running containers** keep the generation they
+  started on; the shim holds a durable, root-owned lease record binding the
+  container/task identity to the inventory UID and generation for the task
+  lifetime. Lease acquisition, pin resolution, and collection share a per-ID
+  lock. Shim restart
   recovers leases from durable records and live task/mount evidence; uncertainty
   blocks collection. A lease is released only after the task, exec processes,
   and rootfs mounts are gone. A non-current generation is reclaimed only after
@@ -1038,9 +1045,11 @@ recorded on retained workload revisions when applicable and on admitted Brewlet
 Pods. Users MUST NOT provide generation pins; admission discards them on Pod
 creation.
 
-**Out of scope.** Bare pods, Jobs, and CronJobs are not restarted (their next
-pod uses the current generation). Other workload controllers can watch the
-`RotationComplete` condition themselves.
+**Out of scope.** Rotation automation does not restart bare Pods, Jobs, or
+CronJobs. A newly admitted bare Pod or Job pins the current approved generation;
+retry Pods for a Job reuse that Job's pin. Each CronJob run creates a new Job,
+which pins the current approved generation when admitted. Other workload
+controllers can watch the `RotationComplete` condition themselves.
 
 ## 8. Workload contract
 
