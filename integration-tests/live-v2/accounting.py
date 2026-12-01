@@ -328,7 +328,7 @@ def manifest(h, name):
     result = {
         "apiVersion": "v1", "kind": "Pod",
         "metadata": {"name": name, "namespace": h.namespace, "labels": {OWNER: h.run_id},
-                     "annotations": {"runtime-image.brewlet.sh/app": "fixture-python"}},
+                     "annotations": {"runtime-image.brewlet.sh/" + CONTAINER: "fixture-python"}},
         "spec": {
             "runtimeClassName": "brewlet", "nodeName": h.node,
             "restartPolicy": "Never", "terminationGracePeriodSeconds": 1,
@@ -339,7 +339,7 @@ def manifest(h, name):
             "volumes": [{"name": VOLUME, "emptyDir": {"sizeLimit": "96Mi"}}],
             "containers": [{
                 "name": CONTAINER, "image": image["image"], "imagePullPolicy": image["imagePullPolicy"],
-                "args": ["python3", "-c", IDLE], "workingDir": "/app",
+                "args": ["-c", IDLE], "workingDir": "/app",
                 "env": [{"name": "PYTHONDONTWRITEBYTECODE", "value": "1"}],
                 "volumeMounts": [{"name": VOLUME, "mountPath": DATA}],
                 "securityContext": {"readOnlyRootFilesystem": True, "privileged": False,
