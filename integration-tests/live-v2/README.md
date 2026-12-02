@@ -328,11 +328,13 @@ rebuilding its app, and retains old leases. A detached Python Exec retains its
 exact PID/start/executable identity across real worker and containerd restarts,
 then completes its own code and drains. This is process/reconnection evidence,
 not a guarantee that CRI streaming connections survive daemon restart.
-Revocation, lease drain, normal profile cleanup and exact-owned destruction are
-mandatory. A separately identified synthetic root tests numeric identities,
-missing account files/PATH and populated runtime `/app`; it is **not** presented
-as an unchanged third-party source. Offline tar audits inspect verified blobs
-without extracting to the host and record actual old-contract blockers.
+Revocation of the unreferenced newer generation rejects a bound start while the
+older generation's lease remains active. Lease drain, normal profile cleanup
+and exact-owned destruction are mandatory. A separately identified synthetic
+root tests numeric identities, missing account files/PATH and populated runtime
+`/app`; it is **not** presented as an unchanged third-party source. Offline tar
+audits inspect verified blobs without extracting to the host and record actual
+old-contract blockers.
 This companion does not replace the full-userland .NET/security/control suite,
 and arm64 execution does not qualify physical amd64 nodes.
 

@@ -318,18 +318,33 @@ def exercise(h):
     pathless_and_shadowed_runtime(h)
     recovery(h, originals["python"][:3])
 
-    h.delete("runtimeimage", IDS["python"])
-    h.wait("upstream revocation remains blocked by actual leases", lambda:
-           h.get("runtimeimage", IDS["python"])["metadata"].get("deletionTimestamp"))
-    inspect_report(h, originals["python"][0], "python", runtime=originals["python"][3]["runtime"])
+    revoked_pin = h.runtime_image_pin("python")
+    old_lease = originals["python"][2]
+    require(revoked_pin["inventoryUID"] == old_lease["runtime"]["inventoryUID"]
+            and revoked_pin["generation"] != old_lease["runtime"]["generation"],
+            "upstream revocation requires a distinct generation in the same epoch")
+    for name in ("python-upstream-new", "python-upstream-override"):
+        h.delete("pod", name, h.namespace)
+        h.wait(name + " drained before generation revocation",
+               lambda name=name: h.get("pod", name, h.namespace, absent=True) is None)
+    image = h.get("runtimeimage", IDS["python"])
+    spec = copy.deepcopy(image["spec"])
+    spec.setdefault("revokedGenerations", []).append(revoked_pin["generation"])
+    h.replace_inventory_spec(image, spec)
+    lifecycle = Lifecycle(h)
+    h.wait("upstream generation revocation reaches the node", lambda:
+           revoked_pin["generation"] in lifecycle.auth(IDS["python"]).get("revokedGenerations", []))
+    _, lease, _ = inspect_report(h, originals["python"][0], "python",
+                                 runtime=originals["python"][3]["runtime"])
+    require(lease == old_lease, "revocation changed the retained upstream lease")
     h.bypass_admission()
     try:
-        h.apply(h.pod("upstream-revoked", "python", bound=True))
+        h.apply(h.pod("upstream-revoked", "python", pin=revoked_pin, bound=True))
         h.no_start("upstream-revoked", "RuntimeImageRevoked")
     finally:
         h.restore_admission()
-    h.record("unchanged upstream revocation preserves running lease and rejects a bound unauthorized start",
-             {"lease": originals["python"][2]}, ["UP-05"])
+    h.record("unchanged upstream generation revocation preserves an older lease and rejects a bound start",
+             {"lease": old_lease, "revokedPin": revoked_pin}, ["UP-05"])
 
     h.delete("nodeprofile", h.profile)
     time.sleep(3)
