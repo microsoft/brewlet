@@ -117,6 +117,16 @@ def inspect_report(h, name, language, *, arguments=None, cwd="/app", runtime=Non
     return pod, lease, report
 
 
+def generation_revoked(h, pin):
+    authorization = json.loads(h.node_exec(
+        "cat", STORE + "/" + pin["id"] + "/authorization.json").stdout)
+    require(authorization.get("id") == pin["id"]
+            and authorization.get("inventoryUID") == pin["inventoryUID"]
+            and authorization.get("profileUID") == h.owned[("nodeprofile", "", h.profile)],
+            "revocation authorization belongs to a different runtime or profile")
+    return pin["generation"] in authorization.get("revokedGenerations", [])
+
+
 def pathless_and_shadowed_runtime(h):
     layout = h.work / "pathless-runtime"
     compressed, diff = delivery.tar_layer([
@@ -159,7 +169,7 @@ def pathless_and_shadowed_runtime(h):
             "relative Exec adopted default/cwd search")
     bad = h.delivery.native_pod(h.arch, "pathless-relative")
     bad["metadata"]["annotations"]["runtime-image.brewlet.sh/app"] = rid
-    bad["spec"]["containers"][0].update(args=["native", "--probe"])
+    bad["spec"]["containers"][0].update(command=["native"], args=["--probe"])
     h.apply(bad)
     h.no_start("pathless-relative", "RuntimePATHRequired")
     h.record("actual numeric pathless execution, isolated runtime app, readonly and explicit volume parity",
@@ -318,18 +328,32 @@ def exercise(h):
     pathless_and_shadowed_runtime(h)
     recovery(h, originals["python"][:3])
 
-    h.delete("runtimeimage", IDS["python"])
-    h.wait("upstream revocation remains blocked by actual leases", lambda:
-           h.get("runtimeimage", IDS["python"])["metadata"].get("deletionTimestamp"))
-    inspect_report(h, originals["python"][0], "python", runtime=originals["python"][3]["runtime"])
+    revoked_pin = h.runtime_image_pin("python")
+    old_lease = originals["python"][2]
+    require(revoked_pin["inventoryUID"] == old_lease["runtime"]["inventoryUID"]
+            and revoked_pin["generation"] != old_lease["runtime"]["generation"],
+            "upstream revocation requires a distinct generation in the same epoch")
+    for name in ("python-upstream-new", "python-upstream-override"):
+        h.delete("pod", name, h.namespace)
+        h.wait(name + " drained before generation revocation",
+               lambda name=name: h.get("pod", name, h.namespace, absent=True) is None)
+    image = h.get("runtimeimage", IDS["python"])
+    spec = copy.deepcopy(image["spec"])
+    spec.setdefault("revokedGenerations", []).append(revoked_pin["generation"])
+    h.replace_inventory_spec(image, spec)
+    h.wait("upstream generation revocation reaches the node", lambda:
+           generation_revoked(h, revoked_pin))
+    _, lease, _ = inspect_report(h, originals["python"][0], "python",
+                                 runtime=originals["python"][3]["runtime"])
+    require(lease == old_lease, "revocation changed the retained upstream lease")
     h.bypass_admission()
     try:
-        h.apply(h.pod("upstream-revoked", "python", bound=True))
+        h.apply(h.pod("upstream-revoked", "python", pin=revoked_pin, bound=True))
         h.no_start("upstream-revoked", "RuntimeImageRevoked")
     finally:
         h.restore_admission()
-    h.record("unchanged upstream revocation preserves running lease and rejects a bound unauthorized start",
-             {"lease": originals["python"][2]}, ["UP-05"])
+    h.record("unchanged upstream generation revocation preserves an older lease and rejects a bound start",
+             {"lease": old_lease, "revokedPin": revoked_pin}, ["UP-05"])
 
     h.delete("nodeprofile", h.profile)
     time.sleep(3)
