@@ -17,7 +17,8 @@ Maven and JDK 17+; Python 3.12+ is used by the validation tooling.
 
 Alternatively, use the builder image, which bundles every pinned tool needed to
 build, test and release Brewlet (Go, Temurin JDK 21 and Maven, Python 3.12 with
-the documentation dependencies, Node.js, the .NET SDK, Rust with
+the documentation dependencies, Node.js with an npm cache populated from
+`site/notices/package-lock.json`, the .NET SDK, Rust with
 `wasm32-wasip2`, PHP, the Docker CLI with Buildx, Helm, kubectl, kind, the
 GitHub CLI, syft, oras and ghx) for `linux/amd64` and `linux/arm64`. Only the
 [Builder Image workflow](.github/workflows/builder-image.yml) builds it from

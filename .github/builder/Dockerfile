@@ -138,7 +138,17 @@ ENV JAVA_HOME=/opt/java \
     DOTNET_CLI_TELEMETRY_OPTOUT=1 \
     DOTNET_NOLOGO=1 \
     GOTOOLCHAIN=local \
+    npm_config_cache=/opt/npm-cache \
+    npm_config_update_notifier=false \
     PATH=/opt/python/bin:/opt/rust/cargo/bin:/usr/local/go/bin:/root/go/bin:/opt/java/bin:/opt/maven/bin:/opt/node/bin:/opt/dotnet:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# Populate the npm cache from the lockfile so `npm ci --offline` works in the image.
+COPY site/notices/package.json site/notices/package-lock.json /tmp/site-notices/
+RUN npm ci --ignore-scripts --no-audit --no-fund --prefix /tmp/site-notices && \
+    rm -rf /tmp/site-notices/node_modules && \
+    npm ci --offline --ignore-scripts --no-audit --no-fund --prefix /tmp/site-notices && \
+    rm -rf /tmp/site-notices && \
+    chmod -R a+rwX /opt/npm-cache
 
 # Checkouts mounted from the host are owned by another user.
 RUN git config --system --add safe.directory '*'
