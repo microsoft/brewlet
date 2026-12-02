@@ -141,7 +141,7 @@ func k8sRuntimeAdd(ctx context.Context, conn *k8sConn, args []string, stdout, st
 		}
 		required = mergePlatforms(required, platformsOf(nodes))
 	}
-	rep, err := k8sResolveImage(ctx, *image, required, *insecure, *skip)
+	rep, err := k8sResolveImage(ctx, *image, required, *insecure, *skip, newK8sCLICredentials())
 	if err != nil {
 		return err
 	}
@@ -352,7 +352,8 @@ func k8sRuntimeRotate(ctx context.Context, conn *k8sConn, args []string, stdout,
 		return err
 	}
 	required = mergePlatforms(required, platformsOf(nodes))
-	rep, err := k8sResolveImage(ctx, *image, required, *insecure, *skip)
+	credentials := newK8sCLICredentials()
+	rep, err := k8sResolveImage(ctx, *image, required, *insecure, *skip, credentials)
 	if err != nil {
 		return err
 	}
@@ -362,7 +363,7 @@ func k8sRuntimeRotate(ctx context.Context, conn *k8sConn, args []string, stdout,
 	}
 	k8sPrintPreflight(stderr, rep)
 	if !rep.Skipped {
-		if old, err := k8sResolveImage(ctx, im.Spec.Source.Image, nil, *insecure, false); err == nil {
+		if old, err := k8sResolveImage(ctx, im.Spec.Source.Image, nil, *insecure, false, credentials); err == nil {
 			for pl, path := range rep.Checked {
 				if before, ok := old.Checked[pl]; ok && before != path {
 					fmt.Fprintf(stderr, "warning: %s PATH changes from %q to %q; an ID is a compatibility promise (SPEC §7.2) — publish breaking changes as a new ID\n", pl, before, path)

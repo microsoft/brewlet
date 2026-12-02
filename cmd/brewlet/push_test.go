@@ -23,6 +23,7 @@ import (
 )
 
 func TestPushPreservesExistingOCIOverAuthenticatedTLS(t *testing.T) {
+	testDockerConfig(t, nil)
 	dir, e := os.MkdirTemp(".", ".test-push-")
 	if e != nil {
 		t.Fatal(e)
@@ -122,6 +123,9 @@ func TestPushPreservesExistingOCIOverAuthenticatedTLS(t *testing.T) {
 	reference := strings.TrimPrefix(server.URL, "https://") + "/team/golden:v1"
 	resultFile := filepath.Join(dir, "result.json")
 	args := []string{"push", reference, "--store", store.Dir, "--source", target.Digest.String(), "--registry-scheme", "https", "--push-result", resultFile}
+	check(run(context.Background(), args))
+	testDockerConfig(t, map[string]any{"credsStore": "push"})
+	testDockerHelper(t, "push", `printf '{"Username":"test-builder","Secret":"test-only-password"}'`)
 	check(run(context.Background(), args))
 	var result struct {
 		Digest string `json:"digest"`

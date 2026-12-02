@@ -159,7 +159,7 @@ func (r *registryFlags) validate() error {
 	return nil
 }
 
-func (r *registryFlags) registry(ref string) (*artifact.Registry, error) {
+func (r *registryFlags) registry(ctx context.Context, ref string) (*artifact.Registry, error) {
 	reg, e := artifact.NewRegistry(ref, *r.insecure)
 	if e != nil {
 		return nil, e
@@ -168,6 +168,11 @@ func (r *registryFlags) registry(ref string) (*artifact.Registry, error) {
 	reg.Password = os.Getenv("BREWLET_REGISTRY_PASSWORD")
 	if *r.scheme == "https" {
 		reg.Origin.Scheme = "https"
+	}
+	if reg.Username == "" && reg.Password == "" {
+		if err := setDockerCredentials(ctx, reg); err != nil {
+			return nil, err
+		}
 	}
 	return reg, nil
 }
@@ -225,7 +230,7 @@ func publish(ctx context.Context, stdout io.Writer, reg *registryFlags, store ar
 		}
 		return writeResult(stdout, format, "Wrote "+noun, resultFile, ref, target, store.Dir)
 	}
-	r, e := reg.registry(ref)
+	r, e := reg.registry(ctx, ref)
 	if e != nil {
 		return e
 	}
@@ -314,7 +319,7 @@ The layout defaults to the one "brewlet build REF" wrote (.brewlet/images/<REF>)
 
 The image is selected by --source, else by REF's name in the layout, else the
 layout's only image. Credentials come from BREWLET_REGISTRY_USERNAME and
-BREWLET_REGISTRY_PASSWORD.
+BREWLET_REGISTRY_PASSWORD, or Docker's credential configuration.
 
 Example:
   brewlet push registry.example.com/apps/api:v1`
@@ -365,7 +370,7 @@ func runPush(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err = artifact.VerifyGraph(ctx, store, target); err != nil {
 		return err
 	}
-	r, err := reg.registry(ref)
+	r, err := reg.registry(ctx, ref)
 	if err != nil {
 		return err
 	}
@@ -456,7 +461,7 @@ func runInspect(ctx context.Context, args []string, stdout, stderr io.Writer) er
 			}
 			defer os.RemoveAll(dir)
 			store = artifact.Store{Dir: dir}
-			r, e := reg.registry(ref)
+			r, e := reg.registry(ctx, ref)
 			if e != nil {
 				return e
 			}

@@ -168,8 +168,9 @@ still validate the artifact.
 See [application packaging](docs/applications.md) and the
 [language recipes](docs/language-recipes.md) for explicit launch examples.
 
-Registry clients honor `SSL_CERT_FILE` for an additional trusted CA and
-origin-bound `BREWLET_REGISTRY_USERNAME` / `BREWLET_REGISTRY_PASSWORD` credentials.
+The local CLI honors Docker credential configuration or origin-bound
+`BREWLET_REGISTRY_USERNAME` / `BREWLET_REGISTRY_PASSWORD` credentials, and
+`SSL_CERT_FILE` for an additional trusted CA.
 Use `--registry-scheme https` for a TLS-enabled loopback registry. TLS verification
 remains enabled; `--insecure` explicitly selects HTTP instead. See
 [registry trust](docs/registry-trust.md) for configuration.

@@ -28,6 +28,30 @@ var newK8sRegistry = func(ref string, insecure bool) (*artifact.Registry, error)
 	return r, nil
 }
 
+type k8sRegistryCredentials struct {
+	targetOrigin string
+	explicit     registryCredential
+}
+
+func newK8sCLICredentials() *k8sRegistryCredentials {
+	return &k8sRegistryCredentials{explicit: registryCredential{
+		Username: os.Getenv("BREWLET_REGISTRY_USERNAME"),
+		Password: os.Getenv("BREWLET_REGISTRY_PASSWORD"),
+	}}
+}
+
+func (c *k8sRegistryCredentials) apply(ctx context.Context, reg *artifact.Registry) error {
+	if c.targetOrigin == "" {
+		c.targetOrigin = reg.Origin.String()
+	}
+	reg.Username, reg.Password = "", ""
+	if reg.Origin.String() == c.targetOrigin && (c.explicit.Username != "" || c.explicit.Password != "") {
+		reg.Username, reg.Password = c.explicit.Username, c.explicit.Password
+		return nil
+	}
+	return setDockerCredentials(ctx, reg)
+}
+
 type k8sPlatform struct{ OS, Arch, Variant string }
 
 func (p k8sPlatform) String() string {
@@ -81,7 +105,7 @@ const (
 // k8sResolveImage resolves ref to a canonical repo@sha256 reference and runs
 // the cheaply checkable golden-image requirements of SPEC §7.2 against the
 // image index/manifest and config of every required platform.
-func k8sResolveImage(ctx context.Context, ref string, required []k8sPlatform, insecure, skip bool) (*k8sImageReport, error) {
+func k8sResolveImage(ctx context.Context, ref string, required []k8sPlatform, insecure, skip bool, credentials *k8sRegistryCredentials) (*k8sImageReport, error) {
 	named, err := reference.ParseNormalizedNamed(ref)
 	if err != nil {
 		return nil, fmt.Errorf("invalid image reference %q: %w", ref, err)
@@ -111,6 +135,11 @@ func k8sResolveImage(ctx context.Context, ref string, required []k8sPlatform, in
 	reg, err := newK8sRegistry(repo.String(), insecure)
 	if err != nil {
 		return nil, err
+	}
+	if credentials != nil {
+		if err := credentials.apply(ctx, reg); err != nil {
+			return nil, err
+		}
 	}
 	desc, body, err := reg.FetchManifest(ctx, key)
 	if err != nil {

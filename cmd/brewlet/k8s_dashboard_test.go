@@ -291,6 +291,7 @@ func dashboardPreview(t *testing.T, d *dashboardServer, image string) (dashboard
 }
 
 func TestDashboardRotationPreflightAndConfirmation(t *testing.T) {
+	testDockerConfig(t, map[string]any{"credsStore": "does-not-exist-brewlet-test"})
 	host := dashboardRegistry(t)
 	objects := dashboardFixture()
 	im := objects[0].(*api.RuntimeImage)

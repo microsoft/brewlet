@@ -584,7 +584,7 @@ func (d *dashboardServer) preview(w http.ResponseWriter, r *http.Request) {
 		dashboardAPIError(w, err)
 		return
 	}
-	rep, err := k8sResolveImage(ctx, strings.TrimSpace(input.Image), platformsOf(nodes), false, false)
+	rep, err := k8sResolveImage(ctx, strings.TrimSpace(input.Image), platformsOf(nodes), false, false, nil)
 	if err != nil {
 		dashboardError(w, http.StatusUnprocessableEntity, "Image preflight: "+err.Error())
 		return
@@ -606,7 +606,7 @@ func (d *dashboardServer) preview(w http.ResponseWriter, r *http.Request) {
 	}
 	impact.To = rep.Canonical
 	warnings := append([]string{}, rep.Warnings...)
-	if old, err := k8sResolveImage(ctx, im.Spec.Source.Image, nil, false, false); err != nil {
+	if old, err := k8sResolveImage(ctx, im.Spec.Source.Image, nil, false, false, nil); err != nil {
 		warnings = append(warnings, "Current source could not be inspected for PATH comparison: "+err.Error())
 	} else {
 		for platform, path := range rep.Checked {
