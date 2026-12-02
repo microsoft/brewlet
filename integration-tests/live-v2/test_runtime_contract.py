@@ -134,7 +134,8 @@ class RuntimeContractTests(unittest.TestCase):
         self.assertEqual(before, original)
         self.assertEqual(original["linux"], config["linux"])
         self.assertEqual(original["mounts"], config["mounts"])
-        self.assertEqual({"name": "owned-probe", "attempt": 0}, config["metadata"])
+        self.assertEqual({"name": "app", "attempt": 2**32 - 1}, config["metadata"])
+        self.assertEqual("app", config["labels"]["io.kubernetes.container.name"])
         self.assertEqual("owned-probe.log", config["log_path"])
 
     def test_initial_authority_probe_has_real_writable_host_access_but_no_valid_authority(self):
