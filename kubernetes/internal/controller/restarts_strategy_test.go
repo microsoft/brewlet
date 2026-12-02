@@ -90,6 +90,31 @@ func TestRestartBlockersIgnoreStaleFailureAfterRealExecution(t *testing.T) {
 	}
 }
 
+func TestRestartBlockersDistinguishFailedInstallFromCurrentRetry(t *testing.T) {
+	image := &api.RuntimeImage{ObjectMeta: metav1.ObjectMeta{Name: "python-3.12", UID: "epoch"}}
+	pod := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+		"runtime-image.brewlet.sh/app": "python-3.12",
+	}}, Status: corev1.PodStatus{Phase: corev1.PodPending}}
+	status := corev1.ContainerStatus{Name: "app",
+		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+			Reason: "StartError", StartedAt: metav1.NewTime(time.Unix(0, 0)),
+			Message: "RuntimeImageInstallFailed"}}}
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{status}
+	if got := restartBlockers([]corev1.Pod{pod}, image); len(got) != 1 || got[0].Reason != "RuntimeImageInstallFailed" {
+		t.Fatalf("failed install was not retained during backoff: %+v", got)
+	}
+	pod.Status.ContainerStatuses[0].State.Waiting.Message = "RuntimeImageInstalling"
+	if got := restartBlockers([]corev1.Pod{pod}, image); len(got) != 1 || got[0].Reason != "RuntimeImageInstalling" {
+		t.Fatalf("stale failure overrode an active retry: %+v", got)
+	}
+	pod.Status.ContainerStatuses[0].State.Waiting.Message = "RuntimeImageInstallFailed"
+	pod.Status.ContainerStatuses[0].LastTerminationState.Terminated.Message = "RuntimeImageInstalling"
+	if got := restartBlockers([]corev1.Pod{pod}, image); len(got) != 1 || got[0].Reason != "RuntimeImageInstallFailed" {
+		t.Fatalf("stale installing status overrode a current failure: %+v", got)
+	}
+}
+
 func TestRestartOnDeletePausedPartitionedHaveTriggerWithoutSlot(t *testing.T) {
 	for _, mode := range []string{"daemon-ondelete", "stateful-ondelete", "partitioned", "paused"} {
 		t.Run(mode, func(t *testing.T) {

@@ -64,13 +64,12 @@ class GateTests(unittest.TestCase):
         (directory / "release").touch()
         for method, status, path, held in (
             ("GET", 200, (directory / "path").read_text(), True),
+            ("GET", 206, (directory / "path").read_text(), True),
             ("HEAD", 200, (directory / "path").read_text(), False),
             ("GET", 401, (directory / "path").read_text(), False),
             ("GET", 200, "/v2/", False),
         ):
             with self.subTest(method=method, status=status, path=path):
-                started = directory / "started"
-                started.unlink(missing_ok=True)
                 response = io.BytesIO(b"payload")
                 response.status = status
                 response.headers = {"Content-Length": "7", "WWW-Authenticate": "Basic realm=test"}
@@ -86,7 +85,8 @@ class GateTests(unittest.TestCase):
                     def serve_forever(self):
                         instance = object.__new__(self.handler)
                         instance.command, instance.path = method, path
-                        instance.headers, instance.wfile = {}, output
+                        instance.headers = {"Range": "bytes=10-"} if status == 206 else {}
+                        instance.wfile = output
                         instance.send_response = lambda value: sent.append(value)
                         instance.send_header = Mock()
                         instance.end_headers = Mock()
@@ -95,13 +95,77 @@ class GateTests(unittest.TestCase):
                 with patch("transfer_gate.http.server.ThreadingHTTPServer", Server), \
                         patch("transfer_gate.ssl.create_default_context"), \
                         patch("transfer_gate.ssl.SSLContext"), \
-                        patch("transfer_gate.urllib.request.build_opener", return_value=opener):
+                        patch("transfer_gate.urllib.request.build_opener", return_value=opener), \
+                        patch("transfer_gate.stream_held", side_effect=lambda r, out, _: out.write(r.read())) as stream:
                     gate.serve("172.18.0.8:5000", "172.18.0.8:5001", directory, certs)
                 self.assertEqual(sent, [status])
-                self.assertEqual(started.exists(), held)
+                self.assertEqual(stream.called, held)
                 self.assertEqual(output.getvalue(), b"" if method == "HEAD" else b"payload")
                 request = opener.open.call_args.args[0]
                 self.assertEqual(request.full_url, "https://172.18.0.8:5000" + path)
+                if status == 206:
+                    self.assertEqual(request.get_header("Range"), "bytes=10-")
+
+    def test_stream_progresses_incomplete_then_forwards_exact_remaining_bytes(self):
+        response = io.BytesIO(b"0123456789abcdef")
+        response.headers = {"Content-Length": "16"}
+        clock = [0.0]
+        observations = []
+
+        class Output(io.BytesIO):
+            def flush(output):
+                observations.append(output.getvalue())
+                if len(observations) == 3:
+                    (self.work / "release").touch()
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        output = Output()
+        with patch("transfer_gate.PROGRESS_BYTES", 2), patch("transfer_gate.PROGRESS_INTERVAL", 1), \
+                patch("transfer_gate.time.monotonic", side_effect=lambda: clock[0]), \
+                patch("transfer_gate.time.sleep", side_effect=sleep):
+            gate.stream_held(response, output, self.work)
+        self.assertEqual(observations[:3], [b"01", b"0123", b"012345"])
+        self.assertEqual(output.getvalue(), b"0123456789abcdef")
+        identifier = (self.work / "started").read_text()
+        state = json.loads((self.work / ("stream-" + identifier + ".json")).read_text())
+        self.assertEqual(state["status"], "complete")
+        self.assertEqual(state["chunks"], 3)
+        self.assertAlmostEqual(state["maxGap"], 1)
+
+    def test_stream_times_out_without_completing_or_fabricating_progress(self):
+        response = io.BytesIO(b"0123456789")
+        response.headers = {"Content-Length": "10"}
+        clock = [0.0]
+        output = io.BytesIO()
+        with patch("transfer_gate.PROGRESS_BYTES", 1), patch("transfer_gate.PROGRESS_INTERVAL", 1), \
+                patch("transfer_gate.HOLD_TIMEOUT", 2), \
+                patch("transfer_gate.time.monotonic", side_effect=lambda: clock[0]), \
+                patch("transfer_gate.time.sleep", side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
+            gate.stream_held(response, output, self.work)
+        identifier = (self.work / "started").read_text()
+        state = json.loads((self.work / ("stream-" + identifier + ".json")).read_text())
+        self.assertEqual(state["status"], "timeout")
+        self.assertEqual(output.getvalue(), b"01")
+
+    def test_disconnect_is_recorded_and_short_response_is_not_completed(self):
+        class Disconnected(io.BytesIO):
+            def write(self, data):
+                raise BrokenPipeError()
+
+        response = io.BytesIO(b"123")
+        response.headers = {"Content-Length": "3"}
+        gate.stream_held(response, Disconnected(), self.work)
+        state = json.loads(next(self.work.glob("stream-*.json")).read_text())
+        self.assertEqual(state["status"], "disconnected")
+
+        response = io.BytesIO(b"x")
+        response.headers = {"Content-Length": "1"}
+        with self.assertRaisesRegex(ValueError, "insufficient bytes"):
+            gate.stream_held(response, io.BytesIO(), self.work)
+        states = [json.loads(p.read_text()) for p in self.work.glob("stream-*.json")]
+        self.assertIn("error", [state["status"] for state in states])
 
     def test_unexpected_authority_is_refused_before_host_trust_write(self):
         producer = SimpleNamespace(work=self.work, authority="172.18.0.8:5000")

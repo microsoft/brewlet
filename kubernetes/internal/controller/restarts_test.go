@@ -262,6 +262,102 @@ func TestRestartNativeDeadlineFailsAndReleasesSlot(t *testing.T) {
 	}
 }
 
+func TestRestartFailedInstallDeadlineReleasesSlotAndObservesRecovery(t *testing.T) {
+	f := restartSetup(t)
+	d := f.deployment(t, "a-failed-install")
+	next := f.deployment(t, "z-next")
+	f.run(t)
+	ctx := context.Background()
+	p := new(corev1.Pod)
+	if err := f.engine.Client.Get(ctx, client.ObjectKey{Name: "pod-a-failed-install", Namespace: "apps"}, p); err != nil {
+		t.Fatal(err)
+	}
+	p.Annotations[runtimeworkload.RuntimeGenerationAnnotation(f.image.Name)] = `{"id":"python-3.12","inventoryUID":"epoch","generation":7,"digest":"` + f.image.Status.Digest + `"}`
+	if err := f.engine.Client.Update(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	p.Status.Phase = corev1.PodPending
+	p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "app",
+		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+			Reason: "StartError", StartedAt: metav1.NewTime(time.Unix(0, 0)),
+			Message: "RuntimeImageInstallFailed"}}}}
+	if err := f.engine.Client.Status().Update(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	installing := p.DeepCopy()
+	installing.Name = "pod-a-failed-install-also-installing"
+	installing.UID = "also-installing"
+	installing.ResourceVersion = ""
+	installing.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "app",
+		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Message: "RuntimeImageInstalling"}}}}
+	if err := f.engine.Client.Create(ctx, installing); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(11 * time.Minute)
+	f.run(t)
+	r := f.record(t, d.UID)
+	if r.Phase != "Failed" || r.Reason != "RestartFailed" || r.CompletedAt != nil ||
+		len(r.BlockedPods) != 2 {
+		t.Fatalf("failed install was misclassified: %+v", r)
+	}
+	foundFailure := false
+	for _, blocked := range r.BlockedPods {
+		if blocked.UID == p.UID && (blocked.Reason != "RuntimeImageInstallFailed" ||
+			blocked.Node != "node" || blocked.PinnedGeneration != 7) {
+			t.Fatalf("failed installation lost its exact diagnostics: %+v", blocked)
+		}
+		foundFailure = foundFailure || blocked.UID == p.UID
+	}
+	if !foundFailure {
+		t.Fatal("failed Pod missing from diagnostics")
+	}
+	if f.patches != 2 || f.record(t, next.UID).Phase != "Rolling" {
+		t.Fatal("failed installation retained its rollout slot")
+	}
+	if err := f.engine.Client.Delete(ctx, installing); err != nil {
+		t.Fatal(err)
+	}
+	f.healthyDeployment(t, d)
+	f.run(t)
+	if f.record(t, d.UID).Phase != "Complete" || f.patches != 2 {
+		t.Fatal("install recovery was not observed without another patch")
+	}
+}
+
+func TestRestartNativeFailureTakesPrecedenceOverFailedInstall(t *testing.T) {
+	f := restartSetup(t)
+	d := f.deployment(t, "a-native-failure")
+	f.run(t)
+	ctx := context.Background()
+	p := new(corev1.Pod)
+	if err := f.engine.Client.Get(ctx, client.ObjectKey{Name: "pod-a-native-failure", Namespace: "apps"}, p); err != nil {
+		t.Fatal(err)
+	}
+	p.Status.Phase = corev1.PodPending
+	p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "app",
+		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Message: "RuntimeImageInstallFailed"}}}}
+	if err := f.engine.Client.Status().Update(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.engine.Client.Get(ctx, client.ObjectKeyFromObject(d), d); err != nil {
+		t.Fatal(err)
+	}
+	d.Status.ObservedGeneration = d.Generation
+	d.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing,
+		Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded", Message: "native failure"}}
+	if err := f.engine.Client.Status().Update(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	f.run(t)
+	r := f.record(t, d.UID)
+	if r.Phase != "Failed" || r.Reason != "RestartFailed" ||
+		!strings.Contains(r.Message, "Deployment progress deadline exceeded") ||
+		len(r.BlockedPods) != 1 || r.BlockedPods[0].Reason != "RuntimeImageInstallFailed" {
+		t.Fatalf("native failure lost precedence or runtime diagnostics: %+v", r)
+	}
+}
+
 func TestRestartSelectionUsesLeaseEvidenceBeforeStartTime(t *testing.T) {
 	setPod := func(t *testing.T, f *restartFixture, start time.Time) {
 		t.Helper()

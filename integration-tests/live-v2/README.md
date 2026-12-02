@@ -298,10 +298,12 @@ PYTHONDONTWRITEBYTECODE=1 python3 integration-tests/live-v2/cold_install.py \
 Its additional worker joins with a real startup taint and no offered pool.
 After old workloads are running on the first node, it is enrolled as a genuinely
 cold OnDemand node. A registry proxy preserves TLS verification and registry
-authentication while withholding one fresh runtime layer. Cordoning the old
+authentication while streaming real bytes of one fresh runtime layer at intervals
+below the registry no-progress watchdog, without completing it until release. Cordoning the old
 host makes native restart-created Pods land on the cold worker. The case holds
-that real transfer beyond a 60-second workload deadline (longer than the shim's
-30-second Create wait), requires Pod UID/node/pinned-generation installation diagnostics
+that same progressing transfer beyond a 60-second workload deadline (longer than
+the shim's 30-second Create wait), requires measured progress, an incomplete
+response, and Pod UID/node/pinned-generation installation diagnostics
 and concurrency-slot release, then releases the transfer and requires actual
 latest-generation execution without another template patch. Neither protected
 runtime records nor clocks are edited. This is not alternate-architecture or

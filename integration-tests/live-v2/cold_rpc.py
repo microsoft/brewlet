@@ -13,16 +13,17 @@ from harness import STORE, require
 
 def container_config(original, name, image):
     config = copy.deepcopy(original)
-    config["metadata"]["name"] = name
-    config["metadata"]["attempt"] = 0
-    config["image"] = {"image": image, "user_specified_image": image}
+    config["metadata"]["attempt"] = 2**32 - 1
+    require(config.get("image", {}).get("user_specified_image") == image
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", config["image"].get("image", "")),
+            "actual cold container image identity does not match the application")
     if "log_path" in config:
         config["log_path"] = name + ".log"
     elif "logPath" in config:
         config["logPath"] = name + ".log"
     else:
         raise ValueError("actual kubelet container config omitted its log path")
-    config.setdefault("labels", {})["io.kubernetes.container.name"] = name
+    config.setdefault("labels", {})["io.kubernetes.container.name"] = config["metadata"]["name"]
     return config
 
 
@@ -31,8 +32,18 @@ def validate_wait(elapsed, timeout, response, status):
             "real CRI cold start did not fail with RuntimeImageInstalling")
     require(29 <= elapsed < 40 and elapsed < timeout,
             "actual default Create wait is not bounded near thirty seconds below kubelet timeout")
-    require(status.get("startedAt") in (0, "0") and status.get("state") != "CONTAINER_RUNNING",
+    started = status.get("startedAt")
+    never_started = (started in (0, "0") or isinstance(started, str)
+                     and re.fullmatch(r"1970-01-01T00:00:00(?:\.0{1,9})?(?:Z|\+00:00)", started))
+    require(never_started and status.get("state") != "CONTAINER_RUNNING",
             "workload code started before validated runtime publication")
+
+
+def verify_kubelet_timeout(h, worker):
+    config = json.loads(h.kubectl("get", "--raw",
+                                  "/api/v1/nodes/" + worker + "/proxy/configz").stdout)
+    require(config.get("kubeletconfig", {}).get("runtimeRequestTimeout") == "2m0s",
+            "actual native kubelet request timeout is not the configured two minutes")
 
 
 @contextmanager
@@ -82,7 +93,8 @@ def execute(h, worker, runtime_id, blocked):
                 continue
             detail = json.loads(inspected.stdout)
             require(detail["status"]["id"] == row["id"]
-                    and detail["status"]["labels"]["io.kubernetes.pod.uid"] == pod_uid,
+                    and detail["status"]["labels"]["io.kubernetes.pod.uid"] == pod_uid
+                    and detail["info"]["runtimeType"] == "io.containerd.brewlet.v2",
                     "cold container identity changed")
             return row["podSandboxId"], detail["info"]["config"]
         return False
@@ -90,11 +102,16 @@ def execute(h, worker, runtime_id, blocked):
     sandbox_id, original = h.wait("actual kubelet cold container configuration", actual_config, timeout=120)
     sandbox = json.loads(h.node_exec_on(worker, "crictl", "inspectp", sandbox_id).stdout)
     require(sandbox["status"]["id"] == sandbox_id
-            and sandbox["status"]["metadata"]["uid"] == pod_uid,
+            and sandbox["status"]["metadata"]["uid"] == pod_uid
+            and sandbox["status"]["runtimeHandler"] == "brewlet",
             "cold Pod sandbox identity changed")
-    kubelet = h.node_exec_on(worker, "cat", "/var/lib/kubelet/config.yaml").stdout
-    require(re.search(r"(?m)^runtimeRequestTimeout:\s*(?:2m(?:0s)?|120s)\s*$", kubelet),
-            "actual native kubelet request timeout is not the configured two minutes")
+    annotations = sandbox["info"]["config"].get("annotations", {})
+    require(annotations.get("runtime-image.brewlet.sh/" + original["metadata"]["name"]) == runtime_id,
+            "cold CRI container does not select the blocked runtime")
+    pin = json.loads(annotations["runtime-generation.brewlet.sh/" + runtime_id])
+    require(pin["id"] == runtime_id and pin["generation"] == blocked["pinnedGeneration"],
+            "cold CRI sandbox does not carry the blocked generation pin")
+    verify_kubelet_timeout(h, worker)
     name = "bounded-create-" + h.run_id
     documents = {
         "/tmp/" + name + "-container.json": container_config(original, name, h.app_images["python"]),
@@ -131,7 +148,7 @@ def execute(h, worker, runtime_id, blocked):
                           "startedAt": status["startedAt"], "noPublishedRoot": True}, ["OD-03"])
             finally:
                 if identifier is not None:
-                    cleanup_container(h, worker, identifier, name, pod_uid)
+                    cleanup_container(h, worker, identifier, original["metadata"]["name"], pod_uid)
     finally:
         for path, digest in paths:
             require(h.node_exec_on(worker, "sha256sum", path).stdout.split()[0] == digest,

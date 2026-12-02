@@ -293,6 +293,15 @@ func neverStartedFailure(t *corev1.ContainerStateTerminated) string {
 	return ""
 }
 
+func runtimeBlockerReason(message string) string {
+	for _, code := range []string{"RuntimeImageInstallFailed", "RuntimeImageInstalling", "RuntimeImageUpdating", "RuntimeImageEpochMismatch", "RuntimeImageAuthorizationExpired", "RuntimeImageRevoked", "RuntimeGenerationUnavailable", "RuntimeGenerationPinMissing"} {
+		if strings.Contains(message, code) {
+			return code
+		}
+	}
+	return ""
+}
+
 func restartBlockers(pods []corev1.Pod, im *api.RuntimeImage) []api.RestartBlockedPod {
 	blocked := []api.RestartBlockedPod{}
 	for _, p := range pods {
@@ -306,17 +315,16 @@ func restartBlockers(pods []corev1.Pod, im *api.RuntimeImage) []api.RestartBlock
 			if s.State.Running != nil {
 				continue
 			}
-			message := neverStartedFailure(s.State.Terminated)
+			current := runtimeBlockerReason(neverStartedFailure(s.State.Terminated))
 			if s.State.Waiting != nil {
-				// Kubelet retains Create failures in lastState during restart backoff.
-				message += " " + s.State.Waiting.Reason + " " + s.State.Waiting.Message
-				message += " " + neverStartedFailure(s.LastTerminationState.Terminated)
-			}
-			for _, code := range []string{"RuntimeImageInstalling", "RuntimeImageUpdating", "RuntimeImageEpochMismatch", "RuntimeImageAuthorizationExpired", "RuntimeImageRevoked", "RuntimeGenerationUnavailable", "RuntimeGenerationPinMissing"} {
-				if strings.Contains(message, code) {
-					reason = code
-					break
+				current = runtimeBlockerReason(s.State.Waiting.Reason + " " + s.State.Waiting.Message)
+				if current == "" {
+					// Kubelet retains Create failures in lastState during restart backoff.
+					current = runtimeBlockerReason(neverStartedFailure(s.LastTerminationState.Terminated))
 				}
+			}
+			if current != "" && (reason == "" || current == "RuntimeImageInstallFailed") {
+				reason = current
 			}
 		}
 		if reason == "" && p.Status.Phase != corev1.PodRunning {

@@ -105,27 +105,46 @@ class RuntimeContractTests(unittest.TestCase):
         response = SimpleNamespace(returncode=1, stdout="", stderr="RuntimeImageInstalling")
         status = {"startedAt": 0, "state": "CONTAINER_CREATED"}
         cold_rpc.validate_wait(30, 120, response, status)
+        cold_rpc.validate_wait(30, 120, response,
+                               {"startedAt": "1970-01-01T00:00:00Z", "state": "CONTAINER_EXITED"})
         for elapsed in (0, 28.9, 40, 120):
             with self.subTest(elapsed=elapsed), self.assertRaises(Failure):
                 cold_rpc.validate_wait(elapsed, 120, response, status)
         for bad in ({"startedAt": 1, "state": "CONTAINER_EXITED"},
+                    {"startedAt": "1970-01-01T00:00:01Z", "state": "CONTAINER_EXITED"},
                     {"startedAt": 0, "state": "CONTAINER_RUNNING"}, {"state": "CONTAINER_CREATED"}):
             with self.subTest(status=bad), self.assertRaises(Failure):
                 cold_rpc.validate_wait(30, 120, response, bad)
         with self.assertRaises(Failure):
             cold_rpc.validate_wait(30, 30, response, status)
 
+    def test_cold_rpc_checks_effective_node_timeout(self):
+        h = SimpleNamespace(kubectl=Mock(return_value=SimpleNamespace(
+            stdout=json.dumps({"kubeletconfig": {"runtimeRequestTimeout": "2m0s"}}))))
+        cold_rpc.verify_kubelet_timeout(h, "owned-worker")
+        h.kubectl.assert_called_once_with("get", "--raw", "/api/v1/nodes/owned-worker/proxy/configz")
+        for value in ("0s", "30s", None):
+            h.kubectl.return_value.stdout = json.dumps({"kubeletconfig": {"runtimeRequestTimeout": value}})
+            with self.subTest(value=value), self.assertRaises(Failure):
+                cold_rpc.verify_kubelet_timeout(h, "owned-worker")
+
     def test_cold_rpc_copy_keeps_actual_mounts_security_and_does_not_modify_kubelet_config(self):
-        original = {"metadata": {"name": "app", "attempt": 3}, "image": {"image": "old"},
+        image = "registry.test/app@sha256:" + "a" * 64
+        original = {"metadata": {"name": "app", "attempt": 3},
+                    "image": {"image": "sha256:" + "b" * 64, "user_specified_image": image},
                     "log_path": "app/3.log", "mounts": [{"host_path": "/owned/pod/volume"}],
                     "linux": {"security_context": {"readonly_rootfs": True}}}
         before = copy.deepcopy(original)
-        config = cold_rpc.container_config(original, "owned-probe", "registry.test/app@sha256:image")
+        config = cold_rpc.container_config(original, "owned-probe", image)
         self.assertEqual(before, original)
         self.assertEqual(original["linux"], config["linux"])
         self.assertEqual(original["mounts"], config["mounts"])
-        self.assertEqual({"name": "owned-probe", "attempt": 0}, config["metadata"])
+        self.assertEqual(original["image"], config["image"])
+        self.assertEqual({"name": "app", "attempt": 2**32 - 1}, config["metadata"])
+        self.assertEqual("app", config["labels"]["io.kubernetes.container.name"])
         self.assertEqual("owned-probe.log", config["log_path"])
+        with self.assertRaises(Failure):
+            cold_rpc.container_config(original, "owned-probe", "registry.test/foreign")
 
     def test_initial_authority_probe_has_real_writable_host_access_but_no_valid_authority(self):
         h = SimpleNamespace(run_id="0123456789ab", node="owned-node", profile="owned-profile",
@@ -159,6 +178,9 @@ class RuntimeContractTests(unittest.TestCase):
             h.get.return_value = owner
             with self.subTest(change=change), self.assertRaises(Failure):
                 authority_checks.require_worker_owner(h, candidate, "profile-uid")
+        h.get.return_value = None
+        self.assertFalse(authority_checks.require_worker_owner(h, pod, "profile-uid", allow_missing=True))
+        h.get.assert_called_with("daemonset", "worker", "owned-system", absent=True)
 
     def test_cold_rpc_restores_owned_kubelet_after_probe_or_stop_failure(self):
         for fail_stop in (False, True):

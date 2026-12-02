@@ -590,16 +590,19 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue(c.enabled)
         self.assertEqual(h.kubectl.call_count, 12)
 
-    def test_default_rbac_denies_workload_access_except_required_daemonset_reads(self):
+    def test_default_rbac_preserves_owner_and_daemonset_reads_but_denies_restart_writes(self):
         h = fake_harness()
         # kubectl arguments are auth/can-i/VERB/RESOURCE/-n/NAMESPACE/--as.
         def answer(*args, **kwargs):
-            allowed = args[3] == "daemonsets.apps" and args[2] != "patch"
+            allowed = args[2] == "get" or (args[3] == "daemonsets.apps" and args[2] != "patch")
             return subprocess.CompletedProcess([], 0 if allowed else 1, "yes\n" if allowed else "no\n", "")
         h.kubectl.side_effect = answer
         ce.ControlEdges(h).check_rbac(False)
         self.assertEqual(h.kubectl.call_count, 12)
         self.assertTrue(all(call.args[5] == NS for call in h.kubectl.call_args_list))
+        h.kubectl.side_effect = lambda *args, **kwargs: subprocess.CompletedProcess([], 0, "yes\n", "")
+        with self.assertRaises(ce.Failure):
+            ce.ControlEdges(h).check_rbac(False)
 
 
 class PodOwnershipTests(unittest.TestCase):
