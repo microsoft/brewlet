@@ -105,10 +105,13 @@ class RuntimeContractTests(unittest.TestCase):
         response = SimpleNamespace(returncode=1, stdout="", stderr="RuntimeImageInstalling")
         status = {"startedAt": 0, "state": "CONTAINER_CREATED"}
         cold_rpc.validate_wait(30, 120, response, status)
+        cold_rpc.validate_wait(30, 120, response,
+                               {"startedAt": "1970-01-01T00:00:00Z", "state": "CONTAINER_EXITED"})
         for elapsed in (0, 28.9, 40, 120):
             with self.subTest(elapsed=elapsed), self.assertRaises(Failure):
                 cold_rpc.validate_wait(elapsed, 120, response, status)
         for bad in ({"startedAt": 1, "state": "CONTAINER_EXITED"},
+                    {"startedAt": "1970-01-01T00:00:01Z", "state": "CONTAINER_EXITED"},
                     {"startedAt": 0, "state": "CONTAINER_RUNNING"}, {"state": "CONTAINER_CREATED"}):
             with self.subTest(status=bad), self.assertRaises(Failure):
                 cold_rpc.validate_wait(30, 120, response, bad)

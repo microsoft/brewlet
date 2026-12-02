@@ -32,7 +32,10 @@ def validate_wait(elapsed, timeout, response, status):
             "real CRI cold start did not fail with RuntimeImageInstalling")
     require(29 <= elapsed < 40 and elapsed < timeout,
             "actual default Create wait is not bounded near thirty seconds below kubelet timeout")
-    require(status.get("startedAt") in (0, "0") and status.get("state") != "CONTAINER_RUNNING",
+    started = status.get("startedAt")
+    never_started = (started in (0, "0") or isinstance(started, str)
+                     and re.fullmatch(r"1970-01-01T00:00:00(?:\.0{1,9})?(?:Z|\+00:00)", started))
+    require(never_started and status.get("state") != "CONTAINER_RUNNING",
             "workload code started before validated runtime publication")
 
 
