@@ -55,12 +55,16 @@ in full qualification. Source repairs need ordinary validation and a new source
 identity, but do not justify repeating the full qualification matrix while the
 live harness is still being debugged.
 
-Before any remote privileged execution, agree the exact source SHA, scenario,
-architecture, resource scope, cleanup and runner budget. Dispatch `e2e.yml` with
-`expected_sha`, `scenario=pr` and one architecture for an approved debugging run.
-Every manual scenario rejects a moved ref before checkout or setup.
-PR validation checks out the immutable PR **head**, not an unrecorded moving branch.
-No work is authorized merely by these instructions.
+Before any remote privileged execution, agree the source, scenario, architecture,
+resource scope, cleanup and runner budget. For an approved debugging run of a
+specific commit, dispatch `e2e.yml` with its full `expected_sha`, `scenario=pr`
+and one architecture. An exact SHA rejects a mismatch with the dispatched ref
+before checkout or setup.
+
+For a direct manual dispatch on `main`, `expected_sha=main` instead selects the
+commit GitHub captured for that dispatch; it does not pin a previously chosen
+commit. Both forms check out an immutable SHA, and PR validation checks out the
+immutable PR **head**. No work is authorized merely by these instructions.
 
 ## Validation receipts are artifacts, not repository contents
 
