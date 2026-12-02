@@ -11,10 +11,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	api "github.com/microsoft/brewlet/kubernetes/api/v1alpha1"
 	"github.com/microsoft/brewlet/pkg/node"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 var (
@@ -27,10 +29,20 @@ var (
 type historicalInstaller struct {
 	staged []*api.RuntimeImage
 	err    error
+	hold   time.Duration
+	during func()
 }
 
 func (i *historicalInstaller) Stage(ctx context.Context, r *api.RuntimeImage, base string) (string, node.Metadata, error) {
 	i.staged = append(i.staged, r.DeepCopy())
+	if i.during != nil {
+		i.during()
+	}
+	select {
+	case <-time.After(i.hold):
+	case <-ctx.Done():
+		return "", node.Metadata{}, ctx.Err()
+	}
 	if i.err != nil {
 		return "", node.Metadata{}, i.err
 	}
@@ -191,5 +203,39 @@ func TestHistoricalRequestPublishesRetainedGenerationWithoutMovingCurrent(t *tes
 	}
 	if got := remainingMarkers(t, w); len(got) != 0 {
 		t.Fatal("published request was kept", got)
+	}
+}
+
+func TestHistoricalInstallOutlivingStageMonitorTicksIsPublished(t *testing.T) {
+	w, r, entry, requests := historicalFixture(t, false, "static@1")
+	// Outlive two stage-monitor ticks so the historical approval is rechecked.
+	w.Installer = &historicalInstaller{hold: 600 * time.Millisecond}
+	if err := w.installHistorical(context.Background(), r, entry, requests); err != nil {
+		t.Fatal("staging a retained generation lost authority while the target differs", err)
+	}
+	if _, err := os.Stat(filepath.Join(w.Store.Root, "static", string(r.UID), "1", "metadata.json")); err != nil {
+		t.Fatal("historical generation was not published", err)
+	}
+}
+
+func TestHistoricalGenerationRevokedDuringStagingIsNotPublished(t *testing.T) {
+	w, r, entry, requests := historicalFixture(t, false, "static@1")
+	ctx := context.Background()
+	w.Installer = &historicalInstaller{during: func() {
+		fresh := new(api.RuntimeImage)
+		if err := w.Client.Get(ctx, client.ObjectKey{Name: r.Name}, fresh); err != nil {
+			t.Error(err)
+			return
+		}
+		fresh.Status.History[0].Revoked = true
+		if err := w.Client.Update(ctx, fresh); err != nil {
+			t.Error(err)
+		}
+	}}
+	if err := w.installHistorical(ctx, r, entry, requests); err == nil {
+		t.Fatal("generation revoked during staging was installed")
+	}
+	if _, err := os.Lstat(filepath.Join(w.Store.Root, "static", string(r.UID), "1")); !os.IsNotExist(err) {
+		t.Fatal("generation revoked during staging was published", err)
 	}
 }

@@ -322,6 +322,20 @@ func TestK8sRuntimeRemoveRefusesPinnedGenerationsEvenWithForce(t *testing.T) {
 	}
 }
 
+func TestK8sRuntimeRemoveIgnoresPinsFromAnotherEpoch(t *testing.T) {
+	im := k8sApproved("python-3.12", k8sOldSource)
+	im.UID = "recreated-uid"
+	pin := `{"id":"python-3.12","inventoryUID":"deleted-uid","generation":1,"digest":"` + im.Status.Digest + `"}`
+	rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Namespace: "apps", Name: "web-old", Annotations: map[string]string{"runtime-generation.brewlet.sh/python-3.12": pin}}}
+	c := k8sFakeClient(t, im, rs)
+	if _, stderr, err := k8sRun("runtime", "remove", "python-3.12"); err != nil {
+		t.Fatalf("pin from a deleted epoch blocked removal: %v\n%s", err, stderr)
+	}
+	if err := c.Get(context.Background(), client.ObjectKey{Name: "python-3.12"}, new(api.RuntimeImage)); !apierrors.IsNotFound(err) {
+		t.Fatalf("RuntimeImage not removed: %v", err)
+	}
+}
+
 func TestK8sRuntimeRemoveUnreferenced(t *testing.T) {
 	c := k8sFakeClient(t, k8sApproved("python-3.11", k8sOldSource))
 	if out, _, err := k8sRun("runtime", "rm", "python-3.11"); err != nil || !strings.Contains(out, "deleted") {

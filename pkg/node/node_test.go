@@ -366,6 +366,111 @@ func TestEagerRollbackPastRevokedTargetRequestsPinnedGeneration(t *testing.T) {
 	}
 }
 
+func TestPinnedResolutionWaitsOrDeniesWithoutRequestingInstall(t *testing.T) {
+	newer := "sha256:" + strings.Repeat("c", 64)
+	for _, tc := range []struct {
+		name    string
+		install string
+		pin     AuthorizedGeneration
+		want    string
+	}{
+		{name: "newer than local authority", install: "OnDemand", pin: AuthorizedGeneration{Generation: 3, Digest: newer}, want: "RuntimeImageUpdating"},
+		{name: "pruned from history", install: "OnDemand", pin: AuthorizedGeneration{Generation: 1, Digest: testAuthorization().Digest}, want: "RuntimeGenerationUnavailable"},
+		{name: "missing Eager target", install: "Eager", pin: AuthorizedGeneration{Generation: 2, Digest: newer}, want: "RuntimeImageUpdating"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testStore(t)
+			a := testAuthorization()
+			a.Install = tc.install
+			a.Generation, a.Digest = 2, newer
+			if err := s.WriteAuthorization(context.Background(), a); err != nil {
+				t.Fatal(err)
+			}
+			pin := &Pin{ID: a.ID, InventoryUID: a.InventoryUID, Generation: tc.pin.Generation, Digest: tc.pin.Digest}
+			if _, _, err := s.Resolve(context.Background(), a.ID, "k8s.io", "pinned", pin, 100*time.Millisecond); reason(err) != tc.want {
+				t.Fatalf("pin to generation %d = %v, want %s", tc.pin.Generation, err, tc.want)
+			}
+			if requests, err := s.Requests(); err != nil || len(requests) != 0 {
+				t.Fatal("pin requested an install the provisioner must not perform", requests, err)
+			}
+			if _, err := os.Stat(filepath.Join(s.Root, ".tasks", "pinned", "lease.json")); !os.IsNotExist(err) {
+				t.Fatal("unresolved pin published a task lease", err)
+			}
+		})
+	}
+}
+
+func TestRequestMarkersAreCanonicalPerGeneration(t *testing.T) {
+	for _, name := range []string{"python-3.12@0", "python-3.12@01", "python-3.12@-1", "python-3.12@+1", "python-3.12@x", "python-3.12@", "python-3.12@1@2", "@1"} {
+		t.Run(name, func(t *testing.T) {
+			s := testStore(t)
+			if err := os.WriteFile(filepath.Join(s.Root, ".requests", name), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if requests, err := s.Requests(); err == nil {
+				t.Fatal("accepted noncanonical install marker", requests)
+			}
+		})
+	}
+	s := testStore(t)
+	for _, name := range []string{"python-3.12", "python-3.12@1", "python-3.12@12", "node-22@1"} {
+		if err := os.WriteFile(filepath.Join(s.Root, ".requests", name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requests, err := s.Requests()
+	want := []Request{{ID: "node-22", Generation: 1}, {ID: "python-3.12"}, {ID: "python-3.12", Generation: 1}, {ID: "python-3.12", Generation: 12}}
+	if err != nil || !reflect.DeepEqual(requests, want) {
+		t.Fatalf("requests = %v, %v, want %v", requests, err, want)
+	}
+	if err := s.RemoveRequest("python-3.12"); err != nil {
+		t.Fatal(err)
+	}
+	if requests, err := s.Requests(); err != nil || !reflect.DeepEqual(requests, want[:1]) {
+		t.Fatal("removing an ID's requests did not remove exactly its target and pinned markers", requests, err)
+	}
+}
+
+func TestRevokedPinIsRevokedEvenWhileInstallFailed(t *testing.T) {
+	historical := AuthorizedGeneration{Generation: 1, Digest: testAuthorization().Digest}
+	target := AuthorizedGeneration{Generation: 2, Digest: "sha256:" + strings.Repeat("c", 64)}
+	for _, tc := range []struct {
+		name        string
+		generations []AuthorizedGeneration
+		revoked     []int64
+		pin         AuthorizedGeneration
+		epoch       string
+		want        string
+	}{
+		{name: "revoked Eager target without retained generation", revoked: []int64{2}, pin: target, want: "RuntimeImageRevoked"},
+		{name: "revoked historical generation", generations: []AuthorizedGeneration{historical}, revoked: []int64{1}, pin: historical, want: "RuntimeImageRevoked"},
+		{name: "foreign epoch", revoked: []int64{2}, pin: target, epoch: "old-epoch", want: "RuntimeImageEpochMismatch"},
+		{name: "unrevoked failed target", generations: []AuthorizedGeneration{historical}, revoked: []int64{1}, pin: target, want: "RuntimeImageInstallFailed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testStore(t)
+			a := testAuthorization()
+			a.Install = "Eager"
+			a.Generation, a.Digest = target.Generation, target.Digest
+			a.Generations, a.RevokedGenerations = tc.generations, tc.revoked
+			a.State = "failed"
+			if err := s.WriteAuthorization(context.Background(), a); err != nil {
+				t.Fatal(err)
+			}
+			pin := &Pin{ID: a.ID, InventoryUID: a.InventoryUID, Generation: tc.pin.Generation, Digest: tc.pin.Digest}
+			if tc.epoch != "" {
+				pin.InventoryUID = tc.epoch
+			}
+			if _, _, err := s.Resolve(context.Background(), a.ID, "k8s.io", "pinned", pin, time.Millisecond); reason(err) != tc.want {
+				t.Fatalf("pin to generation %d = %v, want %s", tc.pin.Generation, err, tc.want)
+			}
+			if requests, err := s.Requests(); err != nil || len(requests) != 0 {
+				t.Fatal("failed or revoked pin requested an install", requests, err)
+			}
+		})
+	}
+}
+
 func TestEpochMismatchBeforeInstall(t *testing.T) {
 	s := testStore(t)
 	a := testAuthorization()

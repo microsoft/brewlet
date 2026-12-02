@@ -66,23 +66,27 @@ application inputs to patch.
 
 | Reason/category | Meaning |
 | --- | --- |
-| `UnsupportedArtifact`, `LaunchConfigMismatch`, `LayerPathViolation` | Invalid app graph, mirror or confinement. |
-| `NoCompatibleRuntime` | No valid NodeProfile offers all selected runtime IDs. |
-| `RuntimeImageInstalling`, `RuntimeImageInstallFailed` | Cold publication pending or installation failed. |
+| `InvalidRuntimeImageID`, `UnknownRuntimeImage`, `RuntimeImageRequired` | Invalid runtime ID, missing inventory entry, or managed container without a runtime selection. |
+| `UnsupportedArtifact`, `InvalidPlatform`, `LaunchConfigMismatch`, `LayerPathViolation` | Invalid app graph, platform, launch configuration or confinement. |
+| `NoCompatibleRuntime`, `RuntimeImageNotInstalled`, `UnsupportedWorkloadController` | No eligible profile offers the selection, the node profile does not offer the ID, or admission cannot resolve a supported workload controller/revision. |
+| `RuntimeImageInstalling`, `RuntimeImageInstallFailed`, `RuntimeImageUpdating` | Exact generation is being installed, installation is in backoff, or local authorization/publication is awaiting the approved target. |
 | `RuntimePATHRequired` | Relative executable without a runtime PATH. |
 | `LaunchCommandRequired` | Runtime `ENTRYPOINT` and effective `CMD` are both empty. |
 | `RootNotSupported`, `PrivilegeEscalationNotSupported` | Prohibited process identity/security. |
 | `ReadOnlyRootRequired` | A writable container root was requested or reached the shim. |
 | `RuntimeMountNotAllowed` | Mount/device destination is unapproved, aliases runtime paths or overlaps another workload mount. |
 | `InvalidRuntimeMountPolicy` | Invalid platform data/configuration mount declarations. |
-| `RuntimeImageClosed` | The runtime is closed to new workloads; use an already-pinned workload revision or ask the platform team to reopen it. |
-| `RuntimeImageRevoked`, `RuntimeImageAuthorizationExpired` | New-start authority unavailable, or the pinned generation was revoked. |
-| `RuntimeImageEpochMismatch`, `RuntimeImageUpdating`, `InvalidRuntimeGeneration` | Stale/invalid identity or generation pin. |
-| `RuntimeGenerationUnavailable`, `RuntimeGenerationPinMissing` | The pinned generation is no longer retained or authorized, or a selected runtime has no admission pin. |
+| `RuntimeImageClosed`, `RuntimeImageReferenced` | Admission is closed to this new pin, or revocation/deletion is blocked by retained references. |
+| `RuntimeImageRevoked`, `RuntimeImageAuthorizationExpired` | The pinned generation was revoked, or local authority to start has expired. |
+| `RuntimeImageEpochMismatch`, `InvalidRuntimeGeneration`, `RuntimeGenerationUnavailable`, `RuntimeGenerationPinMissing` | The pin has a foreign inventory UID, malformed/contradictory values, a generation no longer authorized or retained, or is missing. |
+| `StartupTaintTolerationNotSupported` | Application Pod tolerates Brewlet's startup fence. |
+| `node-advertisement-failed`, `ownership-fence-failed` | Provisioning cannot safely withdraw/publish node capability or prove current ownership. |
 | `ExecStateUnavailable` | Protected initial state is missing or unusable. |
 
-Observe stable reasons separately from free-form details. Actual source,
-webhook, controller and host failures may carry additional diagnostics.
+`InventoryUnavailable` is an admission HTTP 503 response, not a rejection
+reason. Observe stable reason codes separately from free-form details. Actual
+source, webhook, controller, Kubernetes API and host failures may carry
+additional diagnostics; see the [specification's observability catalogue](../specs/SPECIFICATION.md#13-observability).
 [Troubleshooting](troubleshooting.md) supplies actions rather than a reason list alone.
 
 ## Host and protocol names

@@ -99,6 +99,60 @@ func TestRuntimeRotationEventsMatchPersistedTransitions(t *testing.T) {
 	expectQuiet()
 }
 
+// Every revocation bumps metadata.generation, and may coincide with an
+// approvalRevision bump, so the event must survive those reconcile branches.
+func TestGenerationRevokedEventFollowsPersistedRevocation(t *testing.T) {
+	for _, scenario := range []string{"revoke", "revoke and reapprove"} {
+		t.Run(scenario, func(t *testing.T) {
+			r, im := runtimeFixture(t)
+			ctx := context.Background()
+			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(im)}
+			recorder := record.NewFakeRecorder(16)
+			r.Recorder = recorder
+			for range 2 {
+				if _, err := r.Reconcile(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := r.Get(ctx, req.NamespacedName, im); err != nil {
+				t.Fatal(err)
+			}
+			im.Spec.RevokedGenerations = []int64{1}
+			if scenario == "revoke and reapprove" {
+				im.Spec.ApprovalRevision = 1
+			}
+			im.Generation++
+			if err := r.Update(ctx, im); err != nil {
+				t.Fatal(err)
+			}
+			for range 4 {
+				if _, err := r.Reconcile(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := r.Get(ctx, req.NamespacedName, im); err != nil {
+				t.Fatal(err)
+			}
+			if h, ok := im.GenerationRecord(1); !ok || !h.Revoked {
+				t.Fatalf("revocation not persisted: %+v", im.Status.History)
+			}
+			revoked := 0
+			for len(recorder.Events) > 0 {
+				event := <-recorder.Events
+				if strings.Contains(event, "GenerationRevoked") {
+					revoked++
+					if !strings.HasPrefix(event, "Warning GenerationRevoked Runtime generation 1 ") {
+						t.Fatalf("unexpected revocation event: %s", event)
+					}
+				}
+			}
+			if revoked != 1 {
+				t.Fatalf("persisted revocation emitted %d GenerationRevoked events, want 1", revoked)
+			}
+		})
+	}
+}
+
 func TestRuntimeRotationEventsRequireStatusCheckpoint(t *testing.T) {
 	for _, phase := range []string{"approval", "completion"} {
 		t.Run(phase, func(t *testing.T) {

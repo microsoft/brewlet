@@ -134,19 +134,21 @@ func dockerCredentials(ctx context.Context, reg *artifact.Registry) (registryCre
 
 var dockerHelperName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
+// boundedHelperOutput names its buffer instead of embedding it so io.Copy
+// cannot bypass the bound through a promoted bytes.Buffer.ReadFrom.
 type boundedHelperOutput struct {
-	bytes.Buffer
+	buffer   bytes.Buffer
 	overflow bool
 }
 
 func (b *boundedHelperOutput) Write(p []byte) (int, error) {
 	n := len(p)
-	remaining := (1 << 20) - b.Len()
+	remaining := (1 << 20) - b.buffer.Len()
 	if len(p) > remaining {
 		b.overflow = true
 		p = p[:remaining]
 	}
-	_, _ = b.Buffer.Write(p)
+	_, _ = b.buffer.Write(p)
 	return n, nil
 }
 
@@ -170,7 +172,7 @@ func dockerHelperCredentials(ctx context.Context, helper, server string) (regist
 	}
 	if err != nil {
 		var exit *exec.ExitError
-		if errors.As(err, &exit) && strings.TrimSpace(output.String()) == "credentials not found in native keychain" {
+		if errors.As(err, &exit) && strings.TrimSpace(output.buffer.String()) == "credentials not found in native keychain" {
 			return registryCredential{}, nil
 		}
 		return registryCredential{}, fmt.Errorf("Docker credential helper %q for %s failed: %w", helper, server, err)
@@ -179,7 +181,7 @@ func dockerHelperCredentials(ctx context.Context, helper, server string) (regist
 		Username string `json:"Username"`
 		Secret   string `json:"Secret"`
 	}
-	if err := json.Unmarshal(output.Bytes(), &result); err != nil || result.Username == "" {
+	if err := json.Unmarshal(output.buffer.Bytes(), &result); err != nil || result.Username == "" {
 		return registryCredential{}, fmt.Errorf("Docker credential helper %q for %s returned invalid credentials", helper, server)
 	}
 	if result.Username == "<token>" {

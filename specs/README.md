@@ -4,7 +4,7 @@ The authoritative Brewlet contract is
 [`SPECIFICATION.md`](SPECIFICATION.md):
 
 - **Part I (§1–§15)** — language-agnostic runtime images, inventory,
-  provisioning, workload execution, admission, the v2 capability-label and
+  provisioning, workload execution, admission, the capability-label and
   startup-fence contract (§9.1–§9.3), security and observability.
 
 Implementations and user documentation must follow it. Substantial changes

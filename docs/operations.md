@@ -88,7 +88,8 @@ and owner annotations onto the Deployment; Brewlet admission removes them from
 the Deployment and prints a warning, while the ReplicaSet keeps its pin.
 `status.history` retains the latest 32
 generations plus every older generation referenced by a retained workload
-revision. Older unreferenced entries may be pruned and can no longer be started.
+revision or a non-terminal Pod pin in the same inventory epoch. Older
+unreferenced entries may be pruned and can no longer be newly pinned or started.
 `status.unavailableRollbackTargets` lists up to 256 unavailable revisions. If
 the list is incomplete, `status.unavailableRollbackTargetsTruncated` is true
 and `status.unavailableRollbackTargetCounts` plus the
@@ -102,13 +103,18 @@ objects; roll those workloads forward and delete the old revisions first.
 Generations that were never allocated cannot be revoked. Once accepted,
 revocation is permanent: new Pods pinned to it are denied with
 `RuntimeImageRevoked`, running Pods keep running, and entries cannot be
-removed. Revoking the current generation blocks admission of new
-revisions until you roll forward; Brewlet never falls back to an older
-generation. Existing revisions pinned to other, unrevoked generations remain
-usable: the node stays schedulable for other runtimes, the runtime's label
-stays `available` while older generations can still start, and nodes keep
-those generations on disk. To reapprove the same digest, increase `spec.approvalRevision`; this
-allocates a new generation rather than un-revoking the old one.
+removed. Revoking the allocated target blocks admission of new revisions until
+you roll forward; admission never falls back to an older generation for a new
+pin. A node may move its local `current` pointer to the newest authorized,
+unrevoked retained generation so existing revisions pinned to it can start;
+that publication fallback does not rewrite pins or authorize new ones.
+The node stays schedulable for other runtimes, and the runtime's label stays
+`available` while older generations can still start. Eager roots remain
+available for authorized, unrevoked generations; an OnDemand root may be
+reclaimed after its idle TTL and reinstalled from retained history for an
+existing pin. To reapprove the same digest,
+increase `spec.approvalRevision`; this allocates a new generation rather than
+un-revoking the old one.
 
 ```sh
 kubectl get rs,controllerrevisions,jobs,pods -A -o json | \
@@ -155,12 +161,14 @@ kubectl patch runtimeimage java-21 --type merge \
 kubectl get runtimeimage java-21 -o jsonpath='{.spec.admission}{"\n"}'
 ```
 
-Admission still allows Pods of revisions that already carry a valid pin.
-ReplicaSets owned by any controller (including Deployments and Argo Rollouts),
-StatefulSets and DaemonSets may create a new revision on the closed runtime
-only when a retained revision of that same controller UID has a pin for the
-same runtime ID and inventory epoch. New workloads, standalone Pods, new Jobs,
-and recreated controllers are denied with `RuntimeImageClosed`. Revisions
+while admission is `Closed`, Pods of revisions that already carry a valid
+same-epoch pin are allowed only when the stored owner binding matches the
+current workload UID. ReplicaSets owned by any controller (including
+Deployments and Argo Rollouts), StatefulSets and DaemonSets may create a new
+revision on the closed runtime only when a retained revision of that same
+controller UID has a pin for the same runtime ID and inventory epoch. New
+workloads, standalone Pods, new Jobs, and recreated controllers are denied
+with `RuntimeImageClosed`. Revisions
 without an owner binding cannot be reused while closed; reopen admission
 before restarting or rolling those workloads to record their owner.
 Ownership is stored separately in
@@ -240,7 +248,11 @@ kubectl get runtimeimage python-3.12 -o json | jq -r '
 An observation with `current=false` means that node has stopped reporting.
 Its last bindings are kept rather than assumed gone, so investigate the node
 before treating its Pods as updated. These observations are for diagnosis
-only; Brewlet does not use them to decide cleanup.
+only; Brewlet does not use them to decide cleanup. For rotation restart
+selection, a retained older-generation or foreign-epoch binding for a running
+Pod UID is evidence of actual execution and takes precedence over a
+current-looking Pod pin. Pins are immutable under the chart's admission
+policy; a disagreement therefore indicates bypassed or inconsistent state.
 
 Node metrics are optional (`metrics.enabled=true`); see
 [observability](observability.md). Useful metrics include

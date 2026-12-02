@@ -48,10 +48,10 @@ launch time:
 ```text
  Platform operator                          Developer / CI
  ─────────────────                          ──────────────
- RuntimeImage "java-21"     ─┐              app layers   (/app/...)
- RuntimeImage "python-3.12"  │ approved     dep layers   (/app/...)  ← as layers, or
- RuntimeImage "static"       │ inventory    launch layer (launch.json)  reused from an
-   each pinned to a digest  ─┘                                         independent
+ RuntimeImage "java-21"     ─┐              app and dependency layers (/app/...)
+ RuntimeImage "python-3.12"  │ approved     are packaged together or reused
+ RuntimeImage "static"       │ inventory    launch layer (launch.json)
+   each pinned to a digest  ─┘
             ▼                                     ▼
  NodeProfile: which IDs on which pools     OCI registry (digest-addressed)
             │                                     │
@@ -394,12 +394,18 @@ status:
 - `spec.user.uid` and `spec.user.gid` are required, MUST be non-zero, and are
   immutable: they identify approved numeric defaults (§7.2, §8.4) and are part of
   the ID's compatibility promise.
+- `spec.volumeMountPaths` is the optional immutable policy for workload data
+  and configuration mounts outside `/app`; its full path and validation rules
+  are defined in §8.2.
 - `spec.admission` is `Open` or `Closed` and defaults to `Open`. `Closed` stops
   admission from creating new generation pins for unrelated workloads without
-  withdrawing node authorization or affecting running Pods. Pods of a revision
-  that already has a valid pin continue to be admitted, including scale-out,
-  replacement, and rollback. A new ReplicaSet may pin a closed runtime only if
-  another retained ReplicaSet owned by the same controller UID already has a
+  withdrawing node authorization or affecting running Pods. While `Closed`,
+  Pods of a revision that already has a valid pin are admitted only when its
+  admission-owned owner binding matches the current workload UID, including
+  scale-out, replacement, and rollback. While `Open`, admission may bind an
+  adopted revision without changing its existing pin (§7.6). A new ReplicaSet
+  may pin a closed runtime only if another retained ReplicaSet owned by the
+  same controller UID already has a
   valid pin for that runtime ID and the same inventory UID; this includes
   controllers such as Argo Rollouts. StatefulSet and DaemonSet
   ControllerRevisions follow the same rule, matched by workload UID. Standalone
@@ -418,9 +424,9 @@ status:
   field requires a new ID.
 - `status.history` records each allocated generation with its approved digest
   and source, newest last. It retains the latest 32 generations and every older
-  generation referenced by a retained workload revision. Older unreferenced
-  entries may be pruned; a pruned generation can no longer be pinned or started
-  (§7.6).
+  generation referenced by a retained workload revision or a non-terminal Pod
+  pin in the same inventory epoch. Older unreferenced entries may be pruned; a
+  pruned generation can no longer be newly pinned or started (§7.6).
 - `spec.revokedGenerations` revokes individual generations. It is append-only:
   validating admission and the reconciler reject removing an entry, and a
   revoked generation is never authorized again within the epoch. Admission
@@ -470,24 +476,30 @@ Revoking an `Eager` target generation fences only that runtime: the node keeps
 its node-wide readiness label and stays schedulable for other runtimes. The
 runtime's own capability label becomes `available` while a retained, unrevoked
 historical generation exists, so Pods of revisions pinned to it still schedule
-and install that generation on demand, and `failed` otherwise. Nodes never
-garbage-collect an authorized, unrevoked generation of the current epoch, even
-when it is not the target; idle `OnDemand` roots are still reclaimed after
-their TTL and reinstalled when next requested.
+and install that exact generation on demand, and `failed` otherwise. If the
+allocated target is revoked, a node may move its local `current` pointer to the
+newest authorized, unrevoked retained generation; this publication fallback
+serves existing pins only. It does not change any revision's pin, authorize
+admission to pin the revoked target, or let a new revision silently select the
+historical generation. History and authorization are distinct from cached
+root bytes: Eager roots for authorized generations remain available, while an
+installed OnDemand root may be reclaimed under its configured idle TTL after
+leases drain and reinstalled from its recorded source for a later
+exact-generation request. Reclamation does not revoke or rewrite a pin.
 Already-running tasks retain their roots until leases drain; revocation does
 not kill them. A deletion finalizer retains UID-bound inventory evidence until
 labels are withdrawn or their node-wide fence is confirmed, local
 authorizations expire or are revoked, and root cleanup finishes. Re-creation
 never adopts old-epoch roots.
 
-Node-local authorization has a short expiry (default `5m`, renewed by the
-provisioner only after fresh inventory and ownership checks). An unreachable
-node cannot retain approval indefinitely: expired authorization makes new
-starts fail closed with `RuntimeImageAuthorizationExpired`, even when
-admission is bypassed. Revocation propagation is bounded by this expiry, not
-instantaneous. Operators may shorten it at the availability cost of blocking
-new starts during control-plane outages. Provisioner restart cannot extend an
-authorization without rechecking the cluster.
+Node-local authorization expires five minutes after publication and is renewed
+by the provisioner only after fresh inventory and ownership checks; this
+lifetime is fixed, not operator-configurable. An unreachable node cannot
+retain approval indefinitely: expired authorization makes new starts fail
+closed with `RuntimeImageAuthorizationExpired`, even when admission is
+bypassed. Revocation propagation is bounded by this expiry, not instantaneous.
+Provisioner restart cannot extend an authorization without rechecking the
+cluster.
 
 ### 7.2 Golden image requirements
 
@@ -602,21 +614,30 @@ spec:
 - The provisioner installs each generation under
   `/opt/brewlet/runtimes/<id>/<inventory-uid>/<generation>/` read-only and atomically flips
   `/opt/brewlet/runtimes/<id>/current` once extraction and validation succeed.
+  `current` names the node's published startable generation, normally the
+  allocated target; if that target is revoked, it may name the newest
+  authorized, unrevoked retained generation for existing pins. It is not an
+  admission fallback and never overrides a workload's exact pin.
 - At `Create`, a container in an admitted Brewlet Pod resolves the generation
   in that Pod's admission-owned pin, not the `current` symlink. Admission pins
   each workload revision to the current approved generation; replacement,
   scale-out, and rollback Pods of that revision reuse its pin while it remains
   retained and authorized (§9). A pinned non-current generation is installed
-  when needed; `current` identifies the provisioner's approved target, not a
-  per-container selector. **Running containers** keep the generation they
+  when needed; `current` identifies the node's published target, not a
+  per-container selector or a source for changing a pin. **Running containers** keep the generation they
   started on; the shim holds a durable, root-owned lease record binding the
   container/task identity to the inventory UID and generation for the task
   lifetime. Lease acquisition, pin resolution, and collection share a per-ID
-  lock. Shim restart
-  recovers leases from durable records and live task/mount evidence; uncertainty
-  blocks collection. A lease is released only after the task, exec processes,
-  and rootfs mounts are gone. A non-current generation is reclaimed only after
-  it has no leases and has aged past the grace period.
+  lock. Shim restart recovers leases from durable records and live task/mount
+  evidence; uncertainty blocks collection. A lease is released only after the
+  task, exec processes, and rootfs mounts are gone. A non-current Eager root
+  that is no longer authorized becomes eligible for reclamation only after it
+  has no leases and has aged past the grace period; authorized Eager roots
+  remain available (§7.1). OnDemand roots may additionally be uninstalled
+  after their configured idle TTL, even while their generations remain
+  authorized (§7.5). Reclaiming bytes does not remove retained inventory
+  history or authorization, and a later Pod of that revision can request the
+  exact generation again.
 - Provisioning configures containerd's runtime-handler pod-annotation
   allow-list to forward `runtime-image.brewlet.sh/*` and
   `runtime-generation.brewlet.sh/*` into each application container's OCI
@@ -628,6 +649,33 @@ spec:
   Validation executes no workload code; it checks the
   extracted root (safe application-prefix isolation, valid optional PATH, required platforms
   covered). Image-specific smoke tests remain the image pipeline's job.
+
+**Detached-node retirement evidence.** `NodeRetirementEvidence` is a
+cluster-scoped, immutable administrative attestation used only to resolve an
+external decommissioning obligation for a Node that has disappeared and whose
+retirement remains detached from its `NodeProfile`. Names alone do not confer
+authority: `spec.profileName` and `profileUID`, plus `nodeName` and `nodeUID`,
+must identify the original profile and the exact missing target in its
+`DetachedRetirements` ledger. The external instance identifier and platform
+record reference are required, and `permanentlyDecommissioned` must be `true`.
+When the target has a provider ID or system UUID, the submitted values must
+match; if neither was recorded, `legacyMapping` must provide the explicit
+administrative mapping.
+
+The controller accepts evidence only while the original profile UID and
+ownership ledger remain available, the detached target is still in the
+`Missing` phase, the original Node UID is absent, no worker can still authorize
+it, and no other evidence object has already been accepted for that target.
+Acceptance freezes the original target and cleanup policy and records the
+evidence object's UID in the retirement ledger before resolution. Its
+`Accepted` and `Resolved` conditions describe external disposition only:
+resolving the obligation does not claim that Brewlet performed host cleanup.
+Evidence is not a substitute for the ordinary fenced cleanup path while the
+Node still exists. The controller adds a finalizer before acceptance and
+retains accepted evidence as an immutable, durable receipt that cannot be
+deleted. RBAC SHOULD grant the chart's retirement-attestor role only to
+platform administrators authorized to attest permanent decommissioning. See
+the [safe-removal procedure](../docs/uninstallation.md).
 
 ### 7.4 Pinning without digests
 
@@ -657,7 +705,7 @@ needs it.
 | `available` | `available` | Approved for the node's pool; not installed. |
 | `installing` | `available` | An install request is being processed. |
 | `ready` | `ready` | A validated `current` generation is installed. |
-| `failed` | *(absent until backoff expires)* | The last install attempt failed; reported as a `provision-error`. |
+| `failed` | absent | The last install attempt failed; it is reported as a `provision-error` and the label stays withdrawn during backoff. |
 
 `available` is derived from the approved inventory and valid profile/ownership
 authority, so a node can advertise it before any runtime bytes are fetched,
@@ -676,30 +724,31 @@ not supported for `OnDemand` entries (§9.2).
 the node, the shim records an install request and does not fetch anything
 itself:
 
-1. The shim writes an empty marker `/opt/brewlet/runtimes/.requests/<id>` in a
-   root-owned, host-only directory that is never mounted into a sandbox. The
-   marker carries no data other than the already-validated ID in its name;
-   creating it is idempotent, so concurrent containers produce one request.
-2. The provisioner — still the only writer of runtime roots — accepts the
-   request only if `<id>` is an `OnDemand` entry of the node's current profile
-   and its `RuntimeImage` is approved; an unauthorized marker is deleted and
-   logged only after the provisioner has verified its ownership authority.
-   It installs the ID's `current` generation with the same digest pinning,
-   mirror policy, extraction, and validation as an `Eager` install (§7.2,
-   §7.3), then updates the label to `ready` and removes the marker.
-   A Pod pinned to a generation other than the target (§7.6) instead writes
-   `.requests/<id>@<generation>`, on `Eager` and `OnDemand` nodes alike; the
-   provisioner installs exactly that authorized, unrevoked generation from its
-   recorded source without moving `current`. Only a missing `Eager` target
-   generation is never requested: the shim waits for the provisioner to
-   publish it.
-3. The shim waits for the generation to become `current` for at most a bounded
-   interval (default 30 seconds, always below the kubelet runtime request
-   timeout). If installation completes, `Create` proceeds normally. Otherwise
-   it fails with `RuntimeImageInstalling`; kubelet retries container creation
-   with its standard backoff, and a later attempt succeeds once the ID is
-   `ready`. No pod is rescheduled and no workload code runs before the runtime
-   is fully installed and validated.
+1. After validating the Pod's pin (§7.6), the shim writes an idempotent,
+   root-owned marker `/opt/brewlet/runtimes/.requests/<id>@<generation>` in a
+   host-only directory never mounted into a sandbox. It uses this exact-
+   generation form for every Pod pin, including an OnDemand target and a
+   historical generation on either install mode. The unpinned
+   `.requests/<id>` form is reserved for node-local tooling; the shim never
+   emits it. Concurrent containers for the same request need only one marker.
+2. The provisioner — still the only writer of runtime roots — accepts
+   `.requests/<id>` only for an OnDemand entry in the current profile whose
+   RuntimeImage is approved; it installs the approved target using the same
+   digest pinning, mirror policy, extraction and validation as an Eager
+   install (§7.2, §7.3), then publishes `ready` and removes the marker.
+   `.requests/<id>@<generation>` is accepted only for a retained, authorized,
+   unrevoked generation, on either install mode, and installs exactly that
+   generation from its recorded source without changing `current` unless it
+   is the node's publication target. For a missing Eager target, the shim
+   waits for the provisioner to publish it instead of requesting it.
+3. The shim waits for the exact pinned generation to become authorized and
+   installed for a bounded interval (default 30 seconds, always below the
+   kubelet runtime request timeout); it does not wait for an arbitrary
+   generation to become `current`. Otherwise it fails with
+   `RuntimeImageInstalling`, and kubelet retries container creation with its
+   standard backoff. A later attempt proceeds only after the same pin can be
+   resolved and leased. No pod is rescheduled and no workload code runs before
+   the runtime is fully installed and validated.
 
 **Ownership fencing.** On-demand processing MUST use the same exclusive
 ownership and claim-fencing requirements as eager provisioning; it is not an
@@ -744,9 +793,10 @@ first (§9.2).
 
 ### 7.6 Opt-in rolling restart on rotation
 
-A rotation reaches running containers only when they restart (§7.3). Workloads
-that want a patched runtime promptly opt in to an operator-driven rolling
-restart.
+A rotation reaches a workload only through a new revision. Restarting a
+container within its existing revision preserves that revision's pin (§7.3).
+Workloads that want a patched runtime promptly opt in to an operator-driven
+rolling restart.
 
 **Enablement.** The feature has two opt-ins:
 
@@ -843,22 +893,33 @@ it through the existing fenced cleanup protocol, not bypass validation.
 **Selection.** The operator then considers each opted-in workload with a
 declared container selecting this RuntimeImage ID, and restarts the whole Pod
 template if at least one of its running pods is observed or presumed on an
-older generation of this ID. Lease
-evidence (§13, `status.taskObservations`) decides first:
+older generation of this ID. Lease evidence (§13,
+`status.taskObservations`) describes actual execution and takes precedence over
+a Pod pin when it shows an older-generation or foreign-epoch binding for that
+Pod UID. This also catches a current-looking pin that contradicts a retained
+binding. Otherwise, a valid admission-owned pin decides independently of start
+time: it must match this RuntimeImage UID, a retained history record, that
+record's digest, and an unrevoked generation. A pin below the newest retained,
+unrevoked generation is stale; one at that generation is current. A pin to a
+revoked generation is stale even when its number is above the newest
+unrevoked generation. Invalid, foreign-epoch, unavailable, or digest-mismatched
+pins are not trusted as current; if no valid pin decides, lease evidence
+decides next:
 
 1. A running pod whose UID appears in any retained older-generation or
-   foreign-epoch binding is stale, whatever its start time. This catches pods
-   that started after completion on an excluded or lagging node.
+   foreign-epoch binding is stale, whatever its pin or start time. This catches
+   pods that started after completion on an excluded or lagging node.
 2. Otherwise, a running pod is current when a `Current`,
    `CompleteTaskAndLeaseObservation` observation of its node is fresh (at most
-   two minutes old) and was taken after the pod's latest container start, and
-   it lists no older binding for that pod.
+   two minutes old and no more than 30 seconds in the future) and was taken
+   after the pod's latest container start, and it lists no older binding for
+   that pod.
 3. Otherwise the start-time rule applies: the pod is stale if it started
    before `status.rotationCompletedAt`.
 
-Missing, stale, incomplete, or foreign observations therefore fall back to
-restarting, never to skipping. Workloads created or rolled after completion,
-and pods proven current by a fresh complete observation, are left alone.
+Missing, stale, incomplete, or foreign observations therefore fall back to the
+start-time rule. Workloads created or rolled after completion, and pods proven
+current by a fresh complete observation, are left alone.
 A workload whose controller reports availability is not complete while a
 retained observation still lists an older binding for one of its pods.
 
@@ -984,8 +1045,16 @@ all targets. The list contains the first 256 targets in namespace/kind/name
 order. The operator emits a `RollbackTargetUnavailable` warning event for each
 target/reason newly added to the reported list, and a
 `RollbackTargetListTruncated` warning event when the list first becomes
-truncated. Recovery is to roll forward; a revoked digest can be reapproved only
-as a new generation through `spec.approvalRevision` (§7.1).
+truncated. This is an availability-only summary of whether a retained revision
+can still be rolled back; it does not replace admission or shim start-time
+validation. An old epoch is reported as
+`RuntimeImageEpochMismatch`, a revoked generation as `RuntimeImageRevoked`,
+and a missing history record or digest mismatch as
+`RuntimeGenerationUnavailable`. This summary classification does not change
+the start-time rejection code: admission and the shim report a contradictory
+pin digest as `InvalidRuntimeGeneration`. Recovery is to roll forward; a
+revoked digest can be reapproved only as a new generation through
+`spec.approvalRevision` (§7.1).
 
 **Unsupported or deferred rollouts.** A StatefulSet or DaemonSet using
 `OnDelete` receives the same template rollout trigger, but the operator reports
@@ -1125,16 +1194,17 @@ spec:
    with `UnsupportedArtifact`.
 3. **Load and validate** `launch.json` (§6.3) and the image-config mirror (§6.4).
 4. **Resolve the runtime image** by the protected container name from the Pod
-   annotations, carried into the OCI runtime spec by CRI. Check live node-local authorization,
-   revocation, and inventory epoch (§7.1); a cached root without current
-   authorization cannot be used. If the ID is `available` on this node,
-   request installation and wait as described in §7.5 (`RuntimeImageInstalling`
-   or `RuntimeImageInstallFailed` on timeout or failure). Fail with
-   `RuntimeImageNotInstalled` if the node's profile does not offer the ID at all.
-   Enforce the `runtime-generation.brewlet.sh/<runtime-id>` generation pin
-   (§7.6), then atomically resolve and take a lease on exactly the pinned
-   generation so a concurrent rotation cannot substitute another generation or
-   reclaim the leased root.
+   annotations, carried into the OCI runtime spec by CRI. Check live node-local
+   authorization, revocation, and inventory epoch (§7.1); a cached root without
+   current authorization cannot be used. Fail with `RuntimeImageNotInstalled`
+   if the node's profile does not offer the ID. Enforce the
+   `runtime-generation.brewlet.sh/<runtime-id>` pin (§7.6) before requesting or
+   waiting for any installation. If the exact authorized generation is absent,
+   request it as specified in §7.5 or, for a missing Eager target, wait for
+   publication; a bounded wait reports `RuntimeImageInstalling`, while a
+   recorded install failure reports `RuntimeImageInstallFailed`. Then atomically
+   resolve and lease exactly the pinned generation so a concurrent rotation
+   cannot substitute another generation or reclaim the leased root.
 5. **Materialize and validate layers** from the content store using the 1.0.0
    per-layer-digest cache contract below.
 6. **Assemble the rootfs** with an application-prefix boundary: launch-layer-excluded
@@ -1344,8 +1414,8 @@ For every `runtimeClassName: brewlet` pod on CREATE, `brewlet-admission`:
   This inventory check is not a guarantee that capacity satisfies all pod
   affinity, architecture, taints, resource, or volume constraints.
 - **Defaults** only selected containers and denies root for them (§8.4), and
-  **overwrites** `brewlet.sh/artifact-*` hints using a selected regular
-  container (§9.1).
+  **overwrites** the `brewlet.sh/artifact-version` hint using a selected
+  regular container (§6).
 - **Pins** each selected runtime to one generation per workload revision
   (§7.6), replacing any user-supplied `runtime-generation.brewlet.sh/*`
   annotation. Pinning reads the `RuntimeImage` and the owning revision and
@@ -1373,12 +1443,15 @@ The provisioner publishes, per node:
 | `brewlet.sh/runtime` | `ready` | Validated shim/handler baseline and required eager roots; `RuntimeClass/brewlet` scheduling selector. No installed root is required for an OnDemand-only profile (§7.3). |
 | `brewlet.sh/runtime.<id>` | `ready` | The node has a validated `current` generation of `<id>`. |
 | `brewlet.sh/runtime.<id>` | `available` | `<id>` is an `OnDemand` entry of the node's profile and is not yet installed (§7.5), or its target generation is revoked while a retained, unrevoked historical generation remains startable (§7.1). |
-| `brewlet.sh/runtime.<id>` | `failed` | The last install failed, or the target generation is revoked and no startable historical generation remains. Other runtimes and the node-wide label are unaffected. |
+| `brewlet.sh/runtime.<id>` | `failed` | The allocated target is revoked and no startable historical generation remains. Ordinary install failures withdraw the label during backoff instead; other runtimes and the node-wide label are unaffected. |
 
-The label value is deliberately not the digest or generation: during a rotation,
-a node still converging remains schedulable for the ID because the previous
-generation honors the same compatibility promise (§7.2). Generation detail is
-published in the node annotation `brewlet.sh/runtime-images` as JSON
+The label value is deliberately not the digest or generation. It is a coarse
+scheduling capability, not a promise that every pin is installed or permission
+to substitute a compatible generation: the shim enforces the exact generation
+pin. An existing revision pinned to a retained generation can schedule while
+the node installs that generation; a new revision must still pin the approved
+target (§7.6). Generation detail is published in the node annotation
+`brewlet.sh/runtime-images` as JSON
 `{ "<id>": { "install": "OnDemand", "state": "ready", "inventoryUID": "<uid>", "generation": 7, "digest": "sha256:…" } }`,
 where `state` is one of the §7.5 states (`ready` for an installed `Eager` ID).
 Revocation, expired authorization, and rotation quarantine withdraw the
@@ -1424,8 +1497,9 @@ workloads until provisioning establishes readiness:
   (currently preview), not pinned ordinary `--node-taints`; its pool labels
   are not simulation-only. EKS synthetic template labels and Karpenter
   `startupTaints` retain their distinct provider semantics. Provider recipes
-  MUST use v2 keys and document initialization/reimage requirements rather
-  than claiming that an approved profile alone enables scale-from-zero.
+  MUST use the `brewlet.sh` capability-label keys defined here and document
+  initialization/reimage requirements rather than claiming that an approved
+  profile alone enables scale-from-zero.
 
 **Pinned labels and withdrawal.** An `Eager` entry MAY use provider-pinned
 `ready` labels behind the startup fence. An `OnDemand` entry MUST NOT use a
@@ -1569,8 +1643,12 @@ of packaging. Its `runtime add`, `runtime rotate` and `runtime remove`
 subcommands create, re-pin and delete `RuntimeImage` resources (§7.1) through
 the Kubernetes API, after the same preflight checks the controller would
 perform, and can print the resource instead of applying it for GitOps.
-`runtime remove` MUST refuse while workloads or node profiles still bind the
-runtime unless explicitly forced. `list`, `status` and `doctor` are read-only.
+`runtime remove` MUST refuse deletion while retained workload revisions or
+non-terminal Pods pin its generations, even with `--force` (§7.1). Without
+`--force`, it also refuses while a `NodeProfile` binds the ID. With `--force`
+and explicit confirmation, it removes those profile bindings before deletion;
+the workload-reference guard still applies. `list`, `status` and `doctor` are
+read-only.
 
 ### 11.2 Other producers
 
@@ -1598,18 +1676,23 @@ selection remains an explicit workload decision.
   node-local state written by the provisioner from the approved inventory; the pod
   annotation selects among approved roots but cannot introduce one. A mutable tag
   never participates.
-- **Rotation is a privileged act.** Updating a `RuntimeImage` changes code under
-  every workload using the ID on the next container start. RBAC on
-  `RuntimeImage`, signature verification of golden images (a natural extension of
-  the existing Ratify example), and audit logging SHOULD be treated accordingly.
+- **Rotation is a privileged act.** Updating a `RuntimeImage` changes the
+  target selected by new workload revisions; a container restart within an
+  existing revision keeps that revision's pin. An opted-in rotation restart
+  creates a new revision to move workloads to the target (§7.6). RBAC on
+  `RuntimeImage`, signature verification of golden images (a natural extension
+  of the existing Ratify example), and audit logging SHOULD be treated
+  accordingly.
 - **On-demand requests cannot widen the inventory.** A container can only cause
   installation of an ID that its node's profile already lists as `OnDemand` and
   whose `RuntimeImage` is approved. The request channel is a root-owned,
   host-only directory, the provisioner validates every request against its
-  profile, and installation uses the same digest-pinned source and validation as
-  an eager install. The worst a workload can do is install, earlier than it
-  otherwise would be, a runtime the administrator already approved for the pool;
-  `idleTTL` bounds how long such an install occupies disk without use.
+  profile, and installation uses the same digest-pinned source and validation
+  as an eager install. Exact historical-generation requests are also served
+  for existing pins on Eager nodes. The worst a workload can do is cause the
+  provisioner to install, earlier than otherwise needed, an already-approved
+  generation; OnDemand `idleTTL` bounds cached root bytes, not retained
+  authorization, inventory history or the ability to reinstall that pin.
 - **No root.** Every Brewlet container runs with a non-zero UID, defaulted by
   admission and enforced by the shim (§8.4), with non-zero groups, no new
   privileges, and no Linux capabilities. Golden roots reject setuid/setgid
@@ -1639,8 +1722,10 @@ selection remains an explicit workload decision.
   generations, and exclusion reasons; `RotationStalled` identifies nodes that
   exceeded the progress deadline. Completion does not clear these diagnostics.
 - Operators answer "which pods still run the vulnerable generation?" from the
-  info metric, since the pod spec intentionally does not record a digest.
-  Without metrics, `RuntimeImage.status.taskObservations` answers the same
+  info metric. Author-supplied workload templates do not name a runtime digest;
+  admission-owned Pod metadata records the exact pin, and lease observations
+  identify what is actually running. Without metrics,
+  `RuntimeImage.status.taskObservations` answers the same
   question with RBAC on one cluster-scoped resource: the operator copies each
   node's complete, fresh lease snapshot, keeping only bindings older than the
   approved generation or from a foreign epoch, with the pod namespace, name,
@@ -1653,18 +1738,28 @@ selection remains an explicit workload decision.
   and `brewlet_runtime_image_install_duration_seconds{id}` for on-demand
   installs, and a container event `RuntimeImageInstalling` when `Create` waits
   for one.
-- New reason codes: `InvalidRuntimeImageID`,
-  `UnknownRuntimeImage`, `NoCompatibleRuntime`, `RuntimeImageNotInstalled`,
-  `RuntimeImageInstalling`, `RuntimeImageInstallFailed`,
-  `UnsupportedArtifact`, `LaunchConfigMismatch`, `LaunchCommandRequired`,
-  `LayerPathViolation`, `RootNotSupported`,
-  `RuntimeImageUpdating`, `InvalidRuntimeGeneration`, `RuntimeImageEpochMismatch`,
-  `RuntimeImageClosed`, `RuntimeImageRevoked`, `RuntimeImageAuthorizationExpired`,
-  `PrivilegeEscalationNotSupported`, `ExecStateUnavailable`,
-  `StartupTaintTolerationNotSupported`, `node-advertisement-failed`,
-  `ownership-fence-failed`.
-  `RuntimePATHRequired` identifies relative executable invocation without a
-  runtime-supplied PATH.
+- Stable user-facing rejection and failure codes include:
+  `InvalidRuntimeImageID`, `UnknownRuntimeImage`, `NoCompatibleRuntime`,
+  `RuntimeImageRequired`, `RuntimeImageNotInstalled`, `RuntimeImageInstalling`,
+  `RuntimeImageInstallFailed`, `RuntimeImageUpdating`, `RuntimeImageClosed`,
+  `RuntimeImageRevoked`, `RuntimeImageAuthorizationExpired`,
+  `RuntimeImageEpochMismatch`, `RuntimeImageReferenced`,
+  `RuntimeGenerationPinMissing`, `RuntimeGenerationUnavailable`,
+  `InvalidRuntimeGeneration`, `UnsupportedWorkloadController`,
+  `UnsupportedArtifact`, `InvalidPlatform`, `LaunchConfigMismatch`,
+  `LaunchCommandRequired`, `LayerPathViolation`, `RuntimePATHRequired`,
+  `RootNotSupported`, `PrivilegeEscalationNotSupported`,
+  `ReadOnlyRootRequired`, `RuntimeMountNotAllowed`,
+  `InvalidRuntimeMountPolicy`, `ExecStateUnavailable`,
+  `StartupTaintTolerationNotSupported`, `node-advertisement-failed`, and
+  `ownership-fence-failed`. They cover CLI/producer validation, admission,
+  sandbox creation, and provisioning; API-server and provider-specific errors
+  may add diagnostics outside this list. `InventoryUnavailable` is an
+  admission HTTP 503 response, not a rejection reason code.
+- Events are distinct from rejection reasons. They include
+  `RuntimeImageResolved`, `RuntimeImageInstalling`, `GenerationRevoked`,
+  `RollbackTargetUnavailable`, `RollbackTargetListTruncated`, and
+  `RotationStalled`; not every event is emitted for every request.
 
 ### 13.1 Control-plane and node acceptance coverage
 
@@ -1686,7 +1781,7 @@ interceptor or provider validation, not just by setting labels in a fixture.
 | Both withdrawal and fallback-taint writes fail | Report blocked progress; do not complete rotation exclusion or deletion based on an unconfirmed fence. |
 | Rotation/revocation behind retained pinned labels | Report node-wide exclusions for all affected IDs; preserve running leases and reject unauthorized or revoked-pin starts even for already-bound pods or bypassed admission. Revalidate all affected inventory before releasing the fence. |
 | Claim-release resource-version race or recreated Node | Re-read and revalidate Node UID, owner, and absence of runtime state before retrying a conditional release; never release a replacement/foreign claim. |
-| Rotation restart selection with lease evidence | Restart a pod named in a retained older-generation binding even if it started after completion; skip a pre-completion pod only when a fresh, complete, post-start observation of its node lists no older binding; otherwise fall back to the start-time rule. |
+| Rotation restart selection | An older-generation or foreign-epoch lease binding for a running Pod UID takes precedence over a contradictory pin and makes the Pod stale. Otherwise, validate a same-epoch pin against retained history, digest and revocation: restart pins below the newest retained, unrevoked generation or pins to revoked generations; treat a valid pin at the latest unrevoked generation as current. If no valid pin decides, use retained older-generation or foreign-epoch lease evidence, then a fresh, complete, post-start observation; otherwise use the start-time rule. |
 | Operator restart writes under the chart admission policy | Allow only one selected `runtime-rollout.brewlet.sh/<id>` trigger change on opted-in Brewlet workloads; deny image, command, replica, label, opt-in, and other annotation changes, create/delete, non-opted-in workloads, protected namespaces, and namespaces outside a configured allowlist. |
 
 ### 13.2 Language-neutral workload acceptance
@@ -1725,9 +1820,9 @@ implementation work:
 - **Baked export.** Clusters that cannot install the shim might benefit from a
   conventional image combining an approved runtime with application layers.
   This needs explicit signing, launch/confinement and runtime-CVE rebuild/
-  redeployment rules. It loses late-bound runtime selection and is distinct
-  which would produce a conventional image containing the runtime and
-  application files, rather than leaving the runtime node-provided.
+  redeployment rules. Unlike Brewlet's node-provided runtime, this export would
+  contain both the runtime and application files, losing late-bound runtime
+  selection.
 
 ## 15. Alternatives considered
 
@@ -1778,13 +1873,19 @@ flowchart TD
   D -- "read error" --> F["HTTP 503: InventoryUnavailable"]
   D -- Yes --> G["Strip user-supplied Pod pin"]
   G --> H{"Controller owner?"}
-  H -- "no owner (standalone Pod)" --> M
+  H -- "no owner (standalone Pod)" --> I0{"Admission Open?"}
+  I0 -- No --> X["Deny: RuntimeImageClosed"]
+  I0 -- Yes --> M
   H -- "unsupported or revision not found" --> I["Deny: UnsupportedWorkloadController"]
   H -- "Kubernetes API read error" --> F
   H -- "supported owner; revision resolved" --> J{"Revision has a stored pin?"}
-  J -- "No: select current target" --> M
+  J -- No --> K0{"Admission Open?"}
+  K0 -- Yes --> M
+  K0 -- No --> L{"Eligible ReplicaSet/ControllerRevision has retained same-owner pin for this ID and epoch?"}
+  L -- Yes --> M
+  L -- No --> X
   J -- "Yes: validate stored pin" --> K{"ParsePin valid?"}
-  K -- "no; malformed or empty" --> L["Deny: InvalidRuntimeGeneration or RuntimeGenerationPinMissing"]
+  K -- "no; malformed or empty" --> Y["Deny: InvalidRuntimeGeneration or RuntimeGenerationPinMissing"]
   K -- Yes --> N{"Pin epoch matches inventory UID?"}
   N -- No --> O["Deny: RuntimeImageEpochMismatch"]
   N -- Yes --> P{"Pinned generation revoked?"}
@@ -1793,18 +1894,20 @@ flowchart TD
   R -- No --> S["Deny: RuntimeGenerationUnavailable"]
   R -- Yes --> T{"Pinned digest matches history?"}
   T -- No --> U["Deny: InvalidRuntimeGeneration"]
-  T -- Yes --> V["Reuse the revision's exact pin"]
-  M{"Current target retained, digest-matched, and unrevoked?"}
-  M -- Yes --> W["Pin the current target"]
-  M -- "no; target revoked" --> X["Deny: RuntimeImageRevoked; no fallback"]
-  M -- "no; otherwise unavailable" --> Y["Deny: RuntimeGenerationUnavailable"]
-  W --> Z{"Controller revision and not a dry run?"}
-  Z -- No --> AA["Attach pin to Pod"]
-  Z -- Yes --> AB["Conditional revision patch (UID + resourceVersion)"]
-  AB -- "conflict; retry up to 5 times" --> J
-  AB -- "patch error or retries exhausted" --> F
-  AB -- Success --> AA
-  V --> AA
+  T -- Yes --> V{"Admission Open or owner binding matches workload UID?"}
+  V -- No --> X
+  V -- Yes --> W["Reuse the revision's exact pin"]
+  M{"Allocated target retained, digest-matched, and unrevoked?"}
+  M -- Yes --> Z["Pin the allocated target"]
+  M -- "no; target revoked" --> AA["Deny: RuntimeImageRevoked; no fallback"]
+  M -- "no; otherwise unavailable" --> AB["Deny: RuntimeGenerationUnavailable"]
+  Z --> AC{"Controller revision and not a dry run?"}
+  AC -- No --> AD["Attach pin to Pod"]
+  AC -- Yes --> AE["Conditional revision patch (UID + resourceVersion)"]
+  AE -- "conflict; retry up to 5 times" --> J
+  AE -- "patch error or retries exhausted" --> F
+  AE -- Success --> AD
+  W --> AD
 ```
 
 The sequence diagram follows a Pod from admission through the shim. A pin for
@@ -1836,6 +1939,7 @@ sequenceDiagram
     M->>K: Get RuntimeImage for each selected ID
     K-->>M: inventory objects or read errors
     M->>M: require policy.Approved, then strip user-supplied Pod pins
+    Note over M,K: Closed admission and retained-pin eligibility follow the flowchart above. New Jobs and standalone Pods cannot acquire pins while Closed.
     loop conflict retry, at most 5 retries
       loop each selected runtime ID
         alt standalone Pod

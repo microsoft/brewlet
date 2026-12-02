@@ -83,3 +83,33 @@ func TestRecoveryRetainedInvalidAndUnknownCapabilitiesRequirePoolCorrection(t *t
 		t.Fatal("unknown ID without retained advertisement blocked valid siblings", err)
 	}
 }
+
+func TestRecoveryAcceptsRetainedAvailableLabelOfRevokedEagerTarget(t *testing.T) {
+	w, _ := recoveryFixture(t, map[string]string{"static": "Eager"}, true)
+	w.Platforms = fixturePlatforms{}
+	w.Installer = new(neverInstall)
+	ctx := context.Background()
+	r := new(api.RuntimeImage)
+	if err := w.Client.Get(ctx, client.ObjectKey{Name: "static"}, r); err != nil {
+		t.Fatal(err)
+	}
+	older := "sha256:" + strings.Repeat("a", 64)
+	r.Status.History = []api.GenerationRecord{{Generation: 1, Digest: older, SourceImage: "registry.example.com/static@" + older},
+		{Generation: 2, Digest: r.Status.Digest, SourceImage: r.Status.SourceImage}}
+	r.Spec.RevokedGenerations = []int64{2}
+	if err := w.Client.Update(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	n := readinessNode(t, w)
+	n.Labels["brewlet.sh/runtime.static"] = "available"
+	if err := w.Client.Update(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Reconcile(ctx); err != nil {
+		t.Fatal("retained label of a revoked Eager target blocked recovery", err)
+	}
+	n = readinessNode(t, w)
+	if control.StartupFenced(n) || n.Labels[api.RuntimeLabel] != "ready" || n.Labels["brewlet.sh/runtime.static"] != "available" {
+		t.Fatal("revoked Eager target with a rollback generation did not recover as available", n.Labels, n.Spec.Taints)
+	}
+}

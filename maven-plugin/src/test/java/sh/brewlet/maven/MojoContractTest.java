@@ -318,6 +318,9 @@ class MojoContractTest {
     @Test void buildRejectsInvalidGeneratedProcessFieldsBeforeCallingCli() throws Exception {
         record InvalidProcess(String name, Consumer<PlexusConfiguration> configure, String detail) {}
         List<InvalidProcess> invalid = List.of(
+                new InvalidProcess("empty command executable",
+                        process -> process.getChild("command").addChild("arg", null),
+                        "command executable must not be empty"),
                 new InvalidProcess("relative working directory",
                         process -> process.getChild("workingDir").setValue("app"),
                         "workingDir must be absolute"),

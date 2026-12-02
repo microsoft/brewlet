@@ -358,6 +358,102 @@ func TestRestartNativeFailureTakesPrecedenceOverFailedInstall(t *testing.T) {
 	}
 }
 
+func setRuntimePin(t *testing.T, f *restartFixture, generation int64) {
+	t.Helper()
+	setRuntimePinValue(t, f, string(f.image.UID), generation, f.image.Status.Digest)
+}
+
+func setRuntimePinValue(t *testing.T, f *restartFixture, inventoryUID string, generation int64, digest string) {
+	t.Helper()
+	p := new(corev1.Pod)
+	if err := f.engine.Client.Get(context.Background(), client.ObjectKey{Name: "pod-api", Namespace: "apps"}, p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Annotations == nil {
+		p.Annotations = map[string]string{}
+	}
+	pin, err := json.Marshal(map[string]any{
+		"id":           f.image.Name,
+		"inventoryUID": inventoryUID,
+		"generation":   generation,
+		"digest":       digest,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Annotations[runtimeworkload.RuntimeGenerationAnnotation(f.image.Name)] = string(pin)
+	if err := f.engine.Client.Update(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setRestartGenerationHistory(t *testing.T, f *restartFixture) {
+	t.Helper()
+	f.image.Status.History = []api.GenerationRecord{
+		{Generation: f.image.Status.Generation - 1, Digest: f.image.Status.Digest, SourceImage: f.image.Status.SourceImage},
+		{Generation: f.image.Status.Generation, Digest: f.image.Status.Digest, SourceImage: f.image.Status.SourceImage},
+	}
+	if err := f.engine.Client.Status().Update(context.Background(), f.image); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRestartSelectionUsesSameEpochPinBeforeStartTime(t *testing.T) {
+	t.Run("old pin after completion is stale", func(t *testing.T) {
+		f := restartSetup(t)
+		setRestartGenerationHistory(t, f)
+		d := f.deployment(t, "api")
+		setRuntimePin(t, f, f.image.Status.Generation-1)
+		p := new(corev1.Pod)
+		if err := f.engine.Client.Get(context.Background(), client.ObjectKey{Name: "pod-api", Namespace: "apps"}, p); err != nil {
+			t.Fatal(err)
+		}
+		p.Status.StartTime = timePtr(f.now)
+		if err := f.engine.Client.Status().Update(context.Background(), p); err != nil {
+			t.Fatal(err)
+		}
+
+		f.run(t)
+		if f.patches != 1 || f.record(t, d.UID).Phase != "Rolling" {
+			t.Fatalf("post-completion pod with old pin was not restarted: patches=%d record=%+v", f.patches, f.record(t, d.UID))
+		}
+	})
+
+	t.Run("target pin before completion is current", func(t *testing.T) {
+		f := restartSetup(t)
+		setRestartGenerationHistory(t, f)
+		f.deployment(t, "api")
+		setRuntimePin(t, f, f.image.Status.Generation)
+
+		f.run(t)
+		if f.patches != 0 || len(f.image.Status.Restarts.Workloads) != 0 {
+			t.Fatalf("pre-completion pod pinned to target was restarted: patches=%d restarts=%+v", f.patches, f.image.Status.Restarts)
+		}
+	})
+
+	t.Run("revoked pin above latest unrevoked generation is stale", func(t *testing.T) {
+		f := restartSetup(t)
+		setRestartGenerationHistory(t, f)
+		f.image.Spec.RevokedGenerations = []int64{8}
+		if err := f.engine.Client.Update(context.Background(), f.image); err != nil {
+			t.Fatal(err)
+		}
+		f.image.Status.History = append(f.image.Status.History, api.GenerationRecord{
+			Generation: 8, Digest: f.image.Status.Digest, SourceImage: f.image.Status.SourceImage,
+		})
+		if err := f.engine.Client.Status().Update(context.Background(), f.image); err != nil {
+			t.Fatal(err)
+		}
+		d := f.deployment(t, "api")
+		setRuntimePin(t, f, 8)
+
+		f.run(t)
+		if f.patches != 1 || f.record(t, d.UID).Phase != "Rolling" {
+			t.Fatalf("revoked pin was treated as current: patches=%d record=%+v", f.patches, f.record(t, d.UID))
+		}
+	})
+}
+
 func TestRestartSelectionUsesLeaseEvidenceBeforeStartTime(t *testing.T) {
 	setPod := func(t *testing.T, f *restartFixture, start time.Time) {
 		t.Helper()
@@ -371,7 +467,9 @@ func TestRestartSelectionUsesLeaseEvidenceBeforeStartTime(t *testing.T) {
 	observation := func(f *restartFixture, at time.Time, current bool, reason string, bindings ...api.RuntimeTaskBinding) []api.RuntimeTaskObservation {
 		return []api.RuntimeTaskObservation{{NodeName: "node", NodeUID: "node", ProfileUID: "profile", ProfileGeneration: 1, ObservedAt: at, Current: current, Reason: reason, Bindings: bindings}}
 	}
-	oldBinding := api.RuntimeTaskBinding{ContainerID: "old-task", ContainerdNamespace: "k8s.io", PodUID: "pod-api", PodName: "pod-api", PodNamespace: "apps", InventoryUID: "epoch", Generation: 6, Digest: "old-digest", State: "running"}
+	oldBinding := func(f *restartFixture) api.RuntimeTaskBinding {
+		return api.RuntimeTaskBinding{ContainerID: "old-task", ContainerdNamespace: "k8s.io", PodUID: "pod-api", PodName: "pod-api", PodNamespace: "apps", InventoryUID: f.image.UID, Generation: 6, Digest: f.image.Status.Digest, State: "running"}
+	}
 
 	t.Run("fresh complete observation without binding spares pre-completion pod", func(t *testing.T) {
 		f := restartSetup(t)
@@ -387,10 +485,64 @@ func TestRestartSelectionUsesLeaseEvidenceBeforeStartTime(t *testing.T) {
 		f := restartSetup(t)
 		d := f.deployment(t, "api")
 		setPod(t, f, f.now)
-		f.image.Status.TaskObservations = observation(f, f.now, false, "ObservationUnavailable", oldBinding)
+		f.image.Status.TaskObservations = observation(f, f.now, false, "ObservationUnavailable", oldBinding(f))
 		f.run(t)
 		if f.patches != 1 || f.record(t, d.UID).Phase != "Rolling" {
 			t.Fatalf("pod with genuine older binding not restarted: patches=%d record=%+v", f.patches, f.record(t, d.UID))
+		}
+	})
+	t.Run("older binding overrides a current pin", func(t *testing.T) {
+		f := restartSetup(t)
+		d := f.deployment(t, "api")
+		setRestartGenerationHistory(t, f)
+		setRuntimePin(t, f, f.image.Status.Generation)
+		setPod(t, f, f.now)
+		f.image.Status.TaskObservations = observation(f, f.now, false, "ObservationUnavailable", oldBinding(f))
+
+		f.run(t)
+		if f.patches != 1 || f.record(t, d.UID).Phase != "Rolling" {
+			t.Fatalf("current-looking pin masked older lease binding: patches=%d record=%+v", f.patches, f.record(t, d.UID))
+		}
+	})
+	t.Run("current binding agrees with a current pin", func(t *testing.T) {
+		f := restartSetup(t)
+		f.deployment(t, "api")
+		setRestartGenerationHistory(t, f)
+		setRuntimePin(t, f, f.image.Status.Generation)
+		currentBinding := oldBinding(f)
+		currentBinding.Generation = f.image.Status.Generation
+		f.image.Status.TaskObservations = observation(f, f.now, true, "CompleteTaskAndLeaseObservation", currentBinding)
+
+		f.run(t)
+		if f.patches != 0 || len(f.image.Status.Restarts.Workloads) != 0 {
+			t.Fatalf("matching current pin and lease binding were restarted: patches=%d restarts=%+v", f.patches, f.image.Status.Restarts)
+		}
+	})
+	t.Run("foreign-epoch pin falls back to older lease evidence", func(t *testing.T) {
+		f := restartSetup(t)
+		d := f.deployment(t, "api")
+		setPod(t, f, f.now)
+		setRuntimePinValue(t, f, "retired-epoch", f.image.Status.Generation, f.image.Status.Digest)
+		foreignBinding := oldBinding(f)
+		foreignBinding.InventoryUID = "retired-epoch"
+		f.image.Status.TaskObservations = observation(f, f.now, false, "ObservationUnavailable", foreignBinding)
+
+		f.run(t)
+		if f.patches != 1 || f.record(t, d.UID).Phase != "Rolling" {
+			t.Fatalf("foreign-epoch pin masked lease evidence: patches=%d record=%+v", f.patches, f.record(t, d.UID))
+		}
+	})
+	t.Run("digest-mismatched pin falls back to older lease evidence", func(t *testing.T) {
+		f := restartSetup(t)
+		d := f.deployment(t, "api")
+		setRestartGenerationHistory(t, f)
+		setPod(t, f, f.now)
+		setRuntimePinValue(t, f, string(f.image.UID), f.image.Status.Generation, "sha256:"+strings.Repeat("b", 64))
+		f.image.Status.TaskObservations = observation(f, f.now, false, "ObservationUnavailable", oldBinding(f))
+
+		f.run(t)
+		if f.patches != 1 || f.record(t, d.UID).Phase != "Rolling" {
+			t.Fatalf("digest-mismatched pin masked lease evidence: patches=%d record=%+v", f.patches, f.record(t, d.UID))
 		}
 	})
 	for name, obs := range map[string]func(f *restartFixture) []api.RuntimeTaskObservation{

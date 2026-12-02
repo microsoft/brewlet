@@ -372,6 +372,7 @@ class SafetyTests(ProjectWork):
 
     def test_long_running_fixture_retries_create_without_masking_prior_execution(self):
         instance = self.harness()
+        instance.kubectl = mock.Mock(return_value=subprocess.CompletedProcess([], 0, "", ""))
         self.assertEqual(instance.pod("positive", "python")["spec"]["restartPolicy"], "Always")
         instance.owned[("pod", instance.namespace, "positive")] = "pod-uid"
         obj = owned("pod-uid")
