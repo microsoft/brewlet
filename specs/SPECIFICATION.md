@@ -911,8 +911,9 @@ decides next:
    pods that started after completion on an excluded or lagging node.
 2. Otherwise, a running pod is current when a `Current`,
    `CompleteTaskAndLeaseObservation` observation of its node is fresh (at most
-   two minutes old) and was taken after the pod's latest container start, and
-   it lists no older binding for that pod.
+   two minutes old and no more than 30 seconds in the future) and was taken
+   after the pod's latest container start, and it lists no older binding for
+   that pod.
 3. Otherwise the start-time rule applies: the pod is stale if it started
    before `status.rotationCompletedAt`.
 
