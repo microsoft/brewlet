@@ -91,11 +91,12 @@ esac
                 with conn:
                     reply = replies[len(observed)]
                     observed.append(reply)
+                    # Reset during receive, not during a send that curl may retry.
+                    conn.recv(4096)
                     if reply == "reset":
                         conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
                                         struct.pack("ii", 1, 0))
                     else:
-                        conn.recv(4096)
                         response = f"HTTP/1.1 {reply} fixture\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
                         conn.sendall(response.encode())
 
