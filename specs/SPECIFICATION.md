@@ -1017,6 +1017,14 @@ blocked Pod UID and node. Cold installation time counts toward the configured
 workload progress deadline; exceeding it reports `RestartDeferred` for runtime
 installation, frees the slot, and continues observing eventual recovery rather
 than claiming the runtime is unhealthy or repeatedly patching the template.
+If a Pod reports `RuntimeImageInstallFailed` when the workload deadline expires,
+the operator instead reports `RestartFailed` and includes that Pod's UID, node,
+and pinned generation in its blocked-Pod diagnostics. The failed installation
+continues its normal retry path (§7.5); the restart slot is freed and the
+operator observes eventual recovery without repeatedly patching the template.
+If a workload has both a failed install and an in-progress runtime blocker, the
+failed install takes precedence. An earlier native Deployment progress-deadline
+failure remains `RestartFailed`.
 
 Pods already bound to excluded nodes can remain blocked by their pin;
 container-create failures do not reschedule them. Status reports

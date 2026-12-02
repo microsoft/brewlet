@@ -2,14 +2,23 @@
 
 import http.server
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import ssl
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
+
+
+PROGRESS_INTERVAL = 5
+HOLD_TIMEOUT = 900
+PROGRESS_BYTES = 16
+START_LOCK = threading.Lock()
 
 
 def gated_path(repository, digest):
@@ -18,6 +27,64 @@ def gated_path(repository, digest):
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise ValueError("invalid gate blob digest")
     return "/v2/" + repository + "/blobs/" + digest
+
+
+def stream_held(response, output, directory):
+    """Forward real bytes periodically, reserving at least one byte until release."""
+    identifier = uuid.uuid4().hex
+    total = int(response.headers["Content-Length"])
+    state = {"id": identifier, "total": total, "bytes": 0, "chunks": 0,
+             "first": None, "last": None, "maxGap": 0, "status": "streaming"}
+    state_file = directory / ("stream-" + identifier + ".json")
+
+    def save():
+        temporary = state_file.with_suffix(".tmp")
+        temporary.write_text(json.dumps(state))
+        temporary.replace(state_file)
+
+    deadline = time.monotonic() + HOLD_TIMEOUT
+    try:
+        while not (directory / "release").exists():
+            if time.monotonic() >= deadline:
+                state["status"] = "timeout"
+                print('{"event":"gate-hold-deadline"}', flush=True)
+                return
+            remaining = total - state["bytes"]
+            if remaining <= 1:
+                raise ValueError("gated response has insufficient bytes for continued progress")
+            data = response.read(min(PROGRESS_BYTES, remaining - 1))
+            if not data:
+                raise ValueError("gated upstream response ended prematurely")
+            output.write(data)
+            output.flush()
+            now = time.monotonic()
+            if state["last"] is not None:
+                state["maxGap"] = max(state["maxGap"], now - state["last"])
+            else:
+                state["first"] = now
+            state.update(last=now, bytes=state["bytes"] + len(data), chunks=state["chunks"] + 1)
+            save()
+            with START_LOCK:
+                if not (directory / "started").exists():
+                    marker = directory / "started.tmp"
+                    marker.write_text(identifier)
+                    marker.replace(directory / "started")
+            next_progress = now + PROGRESS_INTERVAL
+            while not (directory / "release").exists() and time.monotonic() < next_progress:
+                time.sleep(max(0, min(0.1, next_progress - time.monotonic())))
+        state["status"] = "released"
+        save()
+        shutil.copyfileobj(response, output, length=65536)
+        output.flush()
+        state["status"] = "complete"
+    except (BrokenPipeError, ConnectionResetError):
+        state["status"] = "disconnected"
+        print('{"event":"gate-client-disconnected"}', flush=True)
+    except (OSError, ValueError, KeyError):
+        state["status"] = "error"
+        raise
+    finally:
+        save()
 
 
 def serve(upstream, authority, directory, certificates):
@@ -72,15 +139,9 @@ def serve(upstream, authority, directory, certificates):
                 self.close_connection = True
                 if self.command == "HEAD":
                     return
-                if response.status == 200 and self.path == (directory / "path").read_text():
-                    started = directory / "started"
-                    started.touch(exist_ok=True)
-                    deadline = time.monotonic() + 180
-                    while not (directory / "release").exists():
-                        if time.monotonic() >= deadline:
-                            print('{"event":"gate-hold-deadline"}', flush=True)
-                            return
-                        time.sleep(0.1)
+                if response.status in (200, 206) and self.path == (directory / "path").read_text():
+                    stream_held(response, self.wfile, directory)
+                    return
                 try:
                     shutil.copyfileobj(response, self.wfile, length=65536)
                 except (BrokenPipeError, ConnectionResetError):
@@ -117,7 +178,7 @@ class TransferGate:
         manifest = json.loads(read_blob(layout, selected))
         config = json.loads(read_blob(layout, manifest["config"]))
         payload, diff = tar_layer([("usr/share/brewlet-cold-" + self.h.run_id,
-                                    self.h.run_id.encode(), 0o644)])
+                                    os.urandom(8192), 0o644)])
         self.layer = blob(layout, payload, LAYER)
         manifest["layers"].append(self.layer)
         config["rootfs"]["diff_ids"].append(diff)
@@ -189,6 +250,12 @@ class TransferGate:
 
     def started(self):
         return (self.work / "started").exists()
+
+    def progress(self):
+        identifier = (self.work / "started").read_text()
+        if not re.fullmatch(r"[0-9a-f]{32}", identifier):
+            raise ValueError("invalid transfer gate stream identity")
+        return json.loads((self.work / ("stream-" + identifier + ".json")).read_text())
 
     def release(self):
         (self.work / "release").touch()

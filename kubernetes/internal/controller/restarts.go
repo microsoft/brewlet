@@ -298,7 +298,11 @@ func (e *RestartEngine) Reconcile(ctx context.Context, im *api.RuntimeImage) err
 				continue
 			}
 			if e.expired(*s) {
-				if len(runtimeBlockers) > 0 {
+				if slices.ContainsFunc(runtimeBlockers, func(blocker api.RestartBlockedPod) bool {
+					return blocker.Reason == "RuntimeImageInstallFailed"
+				}) {
+					e.outcome(w, s, "Failed", "RestartFailed", "runtime installation failed and is retrying after the workload deadline")
+				} else if len(runtimeBlockers) > 0 {
 					e.outcome(w, s, "Deferred", "RestartDeferred", "runtime installation/authorization or excluded-node generation pin exceeded the workload deadline")
 				} else {
 					e.outcome(w, s, "Failed", "RestartFailed", "workload rollout exceeded progress deadline")

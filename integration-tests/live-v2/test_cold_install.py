@@ -3,11 +3,22 @@
 import copy
 import unittest
 
-from cold_install import native_deadline_evidence, verify_default_restart_arguments
+from cold_install import native_deadline_evidence, ongoing_transfer, verify_default_restart_arguments
 from harness import Failure
 
 
 class NativeDeadlineTests(unittest.TestCase):
+    def test_same_incomplete_stream_must_progress_across_deadline(self):
+        initial = {"id": "stream", "first": 5, "last": 5, "status": "streaming",
+                   "bytes": 16, "total": 1000, "chunks": 1, "maxGap": 0}
+        current = dict(initial, last=65, bytes=208, chunks=13, maxGap=5)
+        self.assertTrue(ongoing_transfer(initial, current))
+        self.assertFalse(ongoing_transfer(initial, dict(current, last=64)))
+        for change in ({"id": "retry"}, {"status": "disconnected"}, {"bytes": 1000},
+                       {"maxGap": 30}, {"bytes": 0}):
+            with self.subTest(change=change), self.assertRaises(Failure):
+                ongoing_transfer(initial, dict(current, **change))
+
     def test_rendered_default_flags_are_exact_and_not_prefix_matches(self):
         verify_default_restart_arguments(
             "    - --restart-max-concurrent=5\n"

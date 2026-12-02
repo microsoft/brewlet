@@ -24,6 +24,17 @@ def verify_default_restart_arguments(rendered):
             "rendered opt-in defaults are not five slots and a ten-minute workload deadline")
 
 
+def ongoing_transfer(initial, current):
+    require(current["id"] == initial["id"] and current["first"] == initial["first"],
+            "cold layer transfer was replaced instead of making continuous progress")
+    require(current["status"] == "streaming" and 0 < current["bytes"] < current["total"],
+            "cold layer transfer ended or stopped before release")
+    require(current["chunks"] >= initial["chunks"] and current["bytes"] >= initial["bytes"]
+            and current["last"] >= initial["last"] and current["maxGap"] < 30,
+            "cold layer transfer did not preserve watchdog-safe progress")
+    return current["chunks"] > 1 and current["last"] - current["first"] >= DEADLINE
+
+
 def exercise(h, control, gate):
     worker = h.cluster + "-worker"
     rid = control.ids[0]
@@ -99,15 +110,19 @@ def exercise(h, control, gate):
                 "old host was not actually excluded from the completed rotation")
         control.enable(workload_deadline=DEADLINE)
         h.wait("actual authenticated layer GET held at transfer gate", gate.started, timeout=90)
+        initial_transfer = gate.progress()
         samples = []
 
         def deferred_and_handoff():
+            progress = gate.progress()
+            sustained = ongoing_transfer(initial_transfer, progress)
             image = control.image(rid)
             first, second = (restart_record(image, control.get_workload(name))
                              for name in ("cold-a", "cold-b"))
             verify_pacing([image], 1, time.time(), DEADLINE)
             samples.append({"first": first, "second": second})
-            if not first or first["phase"] != "Deferred" or not second or not second.get("startedAt"):
+            if not first or first["phase"] != "Deferred" or not second or not second.get("startedAt") \
+                    or not sustained:
                 return False
             blocked = blocked_pod_evidence(first, control.pods("cold-a"), target["generation"], [])
             require(blocked["reason"] == "RuntimeImageInstalling" and blocked["node"] == worker,
@@ -119,18 +134,23 @@ def exercise(h, control, gate):
             require(h.node_exec_on(worker, "test", "!", "-e", STORE + "/" + rid + "/current",
                                   check=False).returncode == 0,
                     "held runtime transfer published a premature current root")
-            return first, second, blocked
+            return first, second, blocked, progress
 
-        first, second, blocked = h.wait("cold install deadline frees global restart slot",
+        first, second, blocked, progress = h.wait("cold install deadline frees global restart slot",
                                         deferred_and_handoff, timeout=DEADLINE + 65)
         snapshots = {name: control.get_workload(name) for name in ("cold-a", "cold-b")}
         h.record("real cold runtime transfer counts toward deadline and releases global slot",
                  {"first": first, "second": second, "blockedPod": blocked,
                   "deadlineSeconds": DEADLINE, "sampleCount": len(samples),
                   "workerUID": h.node_uids[worker], "freshLayer": gate.layer["digest"],
+                  "transferProgress": progress,
                   "noProtectedStateOrClockEdits": True}, ["ROT-09", "ROT-10"])
         from cold_rpc import execute as verify_cold_rpc
         verify_cold_rpc(h, worker, rid, blocked)
+        after_rpc = gate.progress()
+        require(ongoing_transfer(initial_transfer, after_rpc)
+                and after_rpc["last"] > progress["last"] and after_rpc["bytes"] > progress["bytes"],
+                "cold layer transfer stopped during the CRI wait")
         from authority_checks import replace_installing_worker
         replace_installing_worker(h, worker, rid)
         gate.release()
