@@ -725,8 +725,8 @@ class ControlEdges:
     def check_rbac(self, enabled):
         for resource in ("deployments.apps", "statefulsets.apps", "daemonsets.apps"):
             for verb in ("get", "list", "watch", "patch"):
-                # Worker lifecycle already needs read-only DaemonSet access.
-                allowed = enabled or (resource == "daemonsets.apps" and verb != "patch")
+                # Owner attribution needs workload get; worker lifecycle also lists/watches DaemonSets.
+                allowed = enabled or verb == "get" or (resource == "daemonsets.apps" and verb != "patch")
                 result = self.h.kubectl("auth", "can-i", verb, resource, "-n", self.namespace,
                                        "--as=system:serviceaccount:" + self.h.control_namespace
                                        + ":brewlet-operator", check=False)
