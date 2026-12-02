@@ -6,17 +6,20 @@ import re
 from harness import FENCE, OWNER, require
 
 
-def require_worker_owner(h, pod, profile_uid):
+def require_worker_owner(h, pod, profile_uid, *, allow_missing=False):
     owners = [owner for owner in pod["metadata"].get("ownerReferences", []) if owner.get("controller") is True]
     require(pod["metadata"].get("namespace") == h.control_namespace
             and len(owners) == 1 and owners[0]["kind"] == "DaemonSet",
             "provisioning worker lacks its exact namespace and DaemonSet controller")
-    daemonset = h.get("daemonset", owners[0]["name"], h.control_namespace)
+    daemonset = h.get("daemonset", owners[0]["name"], h.control_namespace, absent=allow_missing)
+    if daemonset is None and allow_missing:
+        return False
     require(daemonset["metadata"]["uid"] == owners[0]["uid"]
             and any(owner.get("controller") is True and owner["kind"] == "NodeProfile"
                     and owner["uid"] == profile_uid and owner["name"] == h.profile
                     for owner in daemonset["metadata"].get("ownerReferences", [])),
             "provisioning worker controller chain does not match the exact profile UID")
+    return True
 
 
 def initial_probe(h):
@@ -78,15 +81,16 @@ def replace_installing_worker(h, node, runtime_id):
     uid = h.owned[("nodeprofile", "", h.profile)]
     require(profile["metadata"]["uid"] == uid, "profile identity changed before worker authority test")
 
-    def workers():
+    def workers(*, validate=True):
         candidates = [pod for pod in h.get("pods", namespace=h.control_namespace)["items"]
                 if pod.get("spec", {}).get("nodeName") == node
                 and pod["metadata"].get("labels", {}).get("brewlet.sh/owner-uid") == uid
                 and any(any(env.get("name") == "BREWLET_MODE" and env.get("value") == "provisioning"
                             for env in container.get("env", []))
                         for container in pod["spec"].get("containers", []))]
-        for pod in candidates:
-            require_worker_owner(h, pod, uid)
+        if validate:
+            for pod in candidates:
+                require_worker_owner(h, pod, uid)
         return candidates
 
     old = workers()
@@ -113,10 +117,12 @@ def replace_installing_worker(h, node, runtime_id):
     require(generation > profile["metadata"]["generation"], "profile authority generation did not advance")
 
     def replaced():
-        current = workers()
+        current = workers(validate=False)
         if any(pod["metadata"]["uid"] == old_uid for pod in current):
             return False
         if len(current) != 1:
+            return False
+        if not require_worker_owner(h, current[0], uid, allow_missing=True):
             return False
         env = {value["name"]: value.get("value")
                for container in current[0]["spec"]["containers"] for value in container.get("env", [])}

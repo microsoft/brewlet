@@ -178,6 +178,9 @@ class RuntimeContractTests(unittest.TestCase):
             h.get.return_value = owner
             with self.subTest(change=change), self.assertRaises(Failure):
                 authority_checks.require_worker_owner(h, candidate, "profile-uid")
+        h.get.return_value = None
+        self.assertFalse(authority_checks.require_worker_owner(h, pod, "profile-uid", allow_missing=True))
+        h.get.assert_called_with("daemonset", "worker", "owned-system", absent=True)
 
     def test_cold_rpc_restores_owned_kubelet_after_probe_or_stop_failure(self):
         for fail_stop in (False, True):
