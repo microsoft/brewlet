@@ -3,11 +3,13 @@
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
 import delivery
 from harness import Failure
-from upstream import EXECUTABLES, PINS, baseline_audit
+from upstream import EXECUTABLES, PINS, baseline_audit, generation_revoked
 
 
 class UpstreamFixtureTests(unittest.TestCase):
@@ -50,6 +52,23 @@ class UpstreamFixtureTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as temporary, self.assertRaises(Failure):
                 root = Path(temporary)
                 baseline_audit(root, self.fixture(root, extra))
+
+    def test_generation_revocation_requires_matching_runtime_and_profile(self):
+        pin = {"id": "fixture-python", "inventoryUID": "runtime-uid", "generation": 2}
+        authorization = {"id": pin["id"], "inventoryUID": pin["inventoryUID"],
+                         "profileUID": "profile-uid", "revokedGenerations": [1]}
+        h = SimpleNamespace(profile="profile", owned={("nodeprofile", "", "profile"): "profile-uid"},
+                            node_exec=Mock())
+        h.node_exec.return_value.stdout = json.dumps(authorization)
+        self.assertFalse(generation_revoked(h, pin))
+        authorization["revokedGenerations"].append(2)
+        h.node_exec.return_value.stdout = json.dumps(authorization)
+        self.assertTrue(generation_revoked(h, pin))
+        for field in ("id", "inventoryUID", "profileUID"):
+            wrong = dict(authorization, **{field: "different"})
+            h.node_exec.return_value.stdout = json.dumps(wrong)
+            with self.subTest(field=field), self.assertRaises(Failure):
+                generation_revoked(h, pin)
 
 
 if __name__ == "__main__":

@@ -117,6 +117,16 @@ def inspect_report(h, name, language, *, arguments=None, cwd="/app", runtime=Non
     return pod, lease, report
 
 
+def generation_revoked(h, pin):
+    authorization = json.loads(h.node_exec(
+        "cat", STORE + "/" + pin["id"] + "/authorization.json").stdout)
+    require(authorization.get("id") == pin["id"]
+            and authorization.get("inventoryUID") == pin["inventoryUID"]
+            and authorization.get("profileUID") == h.owned[("nodeprofile", "", h.profile)],
+            "revocation authorization belongs to a different runtime or profile")
+    return pin["generation"] in authorization.get("revokedGenerations", [])
+
+
 def pathless_and_shadowed_runtime(h):
     layout = h.work / "pathless-runtime"
     compressed, diff = delivery.tar_layer([
@@ -331,9 +341,8 @@ def exercise(h):
     spec = copy.deepcopy(image["spec"])
     spec.setdefault("revokedGenerations", []).append(revoked_pin["generation"])
     h.replace_inventory_spec(image, spec)
-    lifecycle = Lifecycle(h)
     h.wait("upstream generation revocation reaches the node", lambda:
-           revoked_pin["generation"] in lifecycle.auth(IDS["python"]).get("revokedGenerations", []))
+           generation_revoked(h, revoked_pin))
     _, lease, _ = inspect_report(h, originals["python"][0], "python",
                                  runtime=originals["python"][3]["runtime"])
     require(lease == old_lease, "revocation changed the retained upstream lease")
