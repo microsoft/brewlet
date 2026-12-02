@@ -12,12 +12,16 @@ on:
       - ".github/workflows/builder-image.yml"
       - "scripts/release_tools.py"
       - "site/requirements.txt"
+      - "site/notices/package-lock.json"
+      - "site/notices/package.json"
   pull_request:
     paths:
       - ".github/builder/**"
       - ".github/workflows/builder-image.yml"
       - "scripts/release_tools.py"
       - "site/requirements.txt"
+      - "site/notices/package-lock.json"
+      - "site/notices/package.json"
   schedule:
     - cron: "0 5 * * 1" # Monday, UTC
   workflow_dispatch:
