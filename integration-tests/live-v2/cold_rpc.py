@@ -35,6 +35,13 @@ def validate_wait(elapsed, timeout, response, status):
             "workload code started before validated runtime publication")
 
 
+def verify_kubelet_timeout(h, worker):
+    config = json.loads(h.kubectl("get", "--raw",
+                                  "/api/v1/nodes/" + worker + "/proxy/configz").stdout)
+    require(config.get("kubeletconfig", {}).get("runtimeRequestTimeout") == "2m0s",
+            "actual native kubelet request timeout is not the configured two minutes")
+
+
 @contextmanager
 def paused_kubelet(h, worker):
     require(h.node_exec_on(worker, "systemctl", "is-active", "kubelet").stdout.strip() == "active",
@@ -92,9 +99,7 @@ def execute(h, worker, runtime_id, blocked):
     require(sandbox["status"]["id"] == sandbox_id
             and sandbox["status"]["metadata"]["uid"] == pod_uid,
             "cold Pod sandbox identity changed")
-    kubelet = h.node_exec_on(worker, "cat", "/var/lib/kubelet/config.yaml").stdout
-    require(re.search(r"(?m)^runtimeRequestTimeout:\s*(?:2m(?:0s)?|120s)\s*$", kubelet),
-            "actual native kubelet request timeout is not the configured two minutes")
+    verify_kubelet_timeout(h, worker)
     name = "bounded-create-" + h.run_id
     documents = {
         "/tmp/" + name + "-container.json": container_config(original, name, h.app_images["python"]),

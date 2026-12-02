@@ -115,6 +115,16 @@ class RuntimeContractTests(unittest.TestCase):
         with self.assertRaises(Failure):
             cold_rpc.validate_wait(30, 30, response, status)
 
+    def test_cold_rpc_checks_effective_node_timeout(self):
+        h = SimpleNamespace(kubectl=Mock(return_value=SimpleNamespace(
+            stdout=json.dumps({"kubeletconfig": {"runtimeRequestTimeout": "2m0s"}}))))
+        cold_rpc.verify_kubelet_timeout(h, "owned-worker")
+        h.kubectl.assert_called_once_with("get", "--raw", "/api/v1/nodes/owned-worker/proxy/configz")
+        for value in ("0s", "30s", None):
+            h.kubectl.return_value.stdout = json.dumps({"kubeletconfig": {"runtimeRequestTimeout": value}})
+            with self.subTest(value=value), self.assertRaises(Failure):
+                cold_rpc.verify_kubelet_timeout(h, "owned-worker")
+
     def test_cold_rpc_copy_keeps_actual_mounts_security_and_does_not_modify_kubelet_config(self):
         original = {"metadata": {"name": "app", "attempt": 3}, "image": {"image": "old"},
                     "log_path": "app/3.log", "mounts": [{"host_path": "/owned/pod/volume"}],
