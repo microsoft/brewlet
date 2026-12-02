@@ -113,7 +113,7 @@ class AdmissionContractTests(unittest.TestCase):
 
 class AdmissionAvailabilityTests(unittest.TestCase):
     def harness(self, *, allow_delete=False):
-        state = {"policy": "Fail", "upgrades": [], "scales": [],
+        state = {"policy": "Fail", "runtimePolicy": "Fail", "upgrades": [], "scales": [],
                  "pods": [{"metadata": {"labels": {"app.kubernetes.io/name": "brewlet-admission"}}}]}
         deployment = {"metadata": {"uid": "admission-uid",
                                    "annotations": {"meta.helm.sh/release-name": "private",
@@ -138,7 +138,7 @@ class AdmissionAvailabilityTests(unittest.TestCase):
                         {"name": "nodeprofiles.brewlet.sh", "failurePolicy": state["policy"],
                          "clientConfig": {"service": {"namespace": "private-system",
                                                        "path": "/validate-nodeprofiles"}}},
-                        {"name": "runtimeimages.brewlet.sh", "failurePolicy": "Fail"}]}]}
+                        {"name": "runtimeimages.brewlet.sh", "failurePolicy": state["runtimePolicy"]}]}]}
             self.fail("unexpected get: " + kind)
 
         def run(command, **kwargs):
@@ -197,6 +197,39 @@ class AdmissionAvailabilityTests(unittest.TestCase):
         self.assertEqual(["Ignore", "Fail"], state["upgrades"])
         self.assertEqual(["--replicas=0", "--replicas=1"], state["scales"])
         h.wait_inventory_admission.assert_called_once()
+        h.record.assert_not_called()
+
+    def test_replaced_admission_deployment_is_not_scaled_but_policy_is_restored(self):
+        h, state = self.harness()
+        deployment = h.get("deployment")
+        scale = h.kubectl.side_effect
+
+        def replace_during_outage(*args, **kwargs):
+            if args[0] == "scale" and args[-1] == "--replicas=0":
+                deployment["metadata"]["uid"] = "replacement-uid"
+            return scale(*args, **kwargs)
+
+        h.kubectl.side_effect = replace_during_outage
+        with self.assertRaisesRegex(Failure, "admission deployment was replaced"):
+            a.availability(h)
+        self.assertEqual(["--replicas=0"], state["scales"])
+        self.assertEqual(["Ignore", "Fail"], state["upgrades"])
+        h.wait_inventory_admission.assert_not_called()
+        h.record.assert_not_called()
+
+    def test_fail_open_profile_policy_must_not_weaken_runtime_image_admission(self):
+        h, state = self.harness()
+        upgrade = h.run.side_effect
+
+        def weaken(command, **kwargs):
+            upgrade(command, **kwargs)
+            state["runtimePolicy"] = state["policy"]
+
+        h.run.side_effect = weaken
+        with self.assertRaisesRegex(Failure, "weakened RuntimeImage admission"):
+            a.availability(h)
+        self.assertEqual(["Ignore", "Fail"], state["upgrades"])
+        self.assertEqual([], state["scales"])
         h.record.assert_not_called()
 
 

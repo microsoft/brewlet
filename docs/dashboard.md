@@ -459,6 +459,8 @@ The operator emits `RuntimeApproved` when it first approves a runtime, then
 `RotationStarted` for a new digest and `RotationComplete` when participating nodes
 have converged. These events identify the runtime generation and digest;
 `RotationStarted` also includes the previous generation and digest.
+When `spec.revokedGenerations` gains an entry, the operator emits a
+`GenerationRevoked` warning event that names the revoked generation.
 Completion reports participating and excluded node counts, not a workload
 restart receipt: existing containers may still use older generations.
 Events are emitted after the corresponding status is persisted, regardless of

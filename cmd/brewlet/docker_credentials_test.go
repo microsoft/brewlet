@@ -90,6 +90,17 @@ printf '{"Username":"hub","Secret":"secret"}'`)
 			t.Fatalf("got %+v, %v", got, err)
 		}
 	})
+	t.Run("Docker Hub inline auth aliases", func(t *testing.T) {
+		for _, key := range []string{dockerHubKey, "docker.io", "index.docker.io"} {
+			testDockerConfig(t, map[string]any{"auths": map[string]any{key: map[string]string{"username": "hub", "password": "secret"}}})
+			for _, ref := range []string{"alpine", "index.docker.io/library/alpine:latest"} {
+				got, err := dockerCredentials(context.Background(), testDockerRegistry(t, ref))
+				if err != nil || got != (registryCredential{"hub", "secret"}) {
+					t.Fatalf("%s with %s: got %+v, %v", ref, key, got, err)
+				}
+			}
+		}
+	})
 	t.Run("inline auth and origin isolation", func(t *testing.T) {
 		testDockerConfig(t, map[string]any{"auths": map[string]any{
 			"https://one.example": map[string]string{"auth": base64.StdEncoding.EncodeToString([]byte("inline:secret:extra"))},
@@ -144,6 +155,7 @@ func TestDockerCredentialFailures(t *testing.T) {
 		{"helper failure", `printf 'do-not-print-secret'; exit 1`, "failed", false},
 		{"invalid output", `printf 'do-not-print-secret'`, "invalid credentials", false},
 		{"identity token", `printf '{"Username":"<token>","Secret":"do-not-print-secret"}'`, "unsupported identity token", false},
+		{"oversized output", `printf '{"Username":"user","Secret":"'; head -c 1100000 /dev/zero | tr '\0' a; printf '"}'`, "too much data", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testDockerConfig(t, map[string]any{
@@ -170,6 +182,12 @@ func TestDockerCredentialFailures(t *testing.T) {
 		{"invalid auth", map[string]any{"auths": map[string]any{"one.example": map[string]string{"auth": "not-base64"}}}},
 		{"inline identity token", map[string]any{"auths": map[string]any{"one.example": map[string]string{"identitytoken": "secret"}}}},
 		{"encoded identity token", map[string]any{"auths": map[string]any{"one.example": map[string]string{"auth": base64.StdEncoding.EncodeToString([]byte("<token>:secret"))}}}},
+		{"inline registry token", map[string]any{"auths": map[string]any{"one.example": map[string]string{"registrytoken": "secret"}}}},
+		{"password without username", map[string]any{"auths": map[string]any{"one.example": map[string]string{"password": "secret"}}}},
+		{"empty registry helper", map[string]any{
+			"credHelpers": map[string]string{"one.example": ""},
+			"auths":       map[string]any{"one.example": map[string]string{"username": "user", "password": "secret"}},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testDockerConfig(t, tc.config)
@@ -180,12 +198,14 @@ func TestDockerCredentialFailures(t *testing.T) {
 		})
 	}
 	t.Run("malformed config", func(t *testing.T) {
-		dir := testDockerConfig(t, nil)
-		if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte("{"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := dockerCredentials(context.Background(), testDockerRegistry(t, "one.example/app:latest")); err == nil {
-			t.Fatal("malformed config accepted")
+		for _, data := range []string{"{", "null", `{} {"auths":{}}`} {
+			dir := testDockerConfig(t, nil)
+			if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := dockerCredentials(context.Background(), testDockerRegistry(t, "one.example/app:latest")); err == nil {
+				t.Fatalf("malformed config %q accepted", data)
+			}
 		}
 	})
 	t.Run("cancelled helper", func(t *testing.T) {

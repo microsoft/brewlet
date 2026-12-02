@@ -379,9 +379,29 @@ func (s *Store) resolve(ctx context.Context, id, namespace, task string, pin *Pi
 		}
 	}
 }
+
+// pinDenied checks a pin's epoch, then its revocation.
+func pinDenied(id string, a Authorization, pin *Pin) error {
+	if pin.InventoryUID != a.InventoryUID {
+		return failure("RuntimeImageEpochMismatch", id)
+	}
+	if a.GenerationRevoked(pin.Generation) {
+		return failure("RuntimeImageRevoked", fmt.Sprintf("%s generation %d", id, pin.Generation))
+	}
+	return nil
+}
+
 func (s *Store) resolveLocked(id, namespace, task string, pin *Pin, mounts *TaskMounts) (Lease, string, string, error) {
 	a, err := s.auth(id, time.Now())
 	if err != nil {
+		var e *Error
+		if pin != nil && errors.As(err, &e) && e.Reason == "RuntimeImageInstallFailed" {
+			// A failed install, such as a revoked Eager target without a
+			// retained generation, does not mask a pin's own denial (§7.1).
+			if denied := pinDenied(id, a, pin); denied != nil {
+				return Lease{}, "", "", denied
+			}
+		}
 		return Lease{}, "", "", err
 	}
 	var m Metadata
@@ -395,11 +415,8 @@ func (s *Store) resolveLocked(id, namespace, task string, pin *Pin, mounts *Task
 			return Lease{}, "", "RuntimeImageInstalling", s.request(requestName(id, 0))
 		}
 	} else {
-		if pin.InventoryUID != a.InventoryUID {
-			return Lease{}, "", "", failure("RuntimeImageEpochMismatch", id)
-		}
-		if a.GenerationRevoked(pin.Generation) {
-			return Lease{}, "", "", failure("RuntimeImageRevoked", fmt.Sprintf("%s generation %d", id, pin.Generation))
+		if err := pinDenied(id, a, pin); err != nil {
+			return Lease{}, "", "", err
 		}
 		if pin.Generation > a.Generation {
 			// Admission observed a newer approval than this node's authority.

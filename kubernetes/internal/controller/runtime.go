@@ -141,7 +141,7 @@ func (r *RuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		im.Status.SourceImage = im.Spec.Source.Image
 		im.Status.Rotation = api.RotationStatus{Generation: im.Status.Generation, Digest: digest}
 		im.Status.RotationCompletedAt = nil
-		syncGenerationHistory(im, metav1.Now())
+		revokedNow := syncGenerationHistory(im, metav1.Now())
 		if err := r.pruneGenerationHistory(ctx, im); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -168,6 +168,7 @@ func (r *RuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 				r.Recorder.Eventf(im, corev1.EventTypeNormal, "RotationStarted", "Rotating runtime from generation %d digest %s to generation %d digest %s; awaiting node convergence", previousGeneration, previousDigest, im.Status.Generation, digest)
 			}
 		}
+		r.recordRevokedGenerations(im, revokedNow)
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	if im.Status.Generation != j.Generation {
@@ -175,11 +176,15 @@ func (r *RuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	if c == nil || c.Status != metav1.ConditionTrue || c.ObservedGeneration != im.Generation {
 		runtimeCondition(im, "Approved", "Approved", "administrator-approved immutable source", metav1.ConditionTrue)
-		syncGenerationHistory(im, metav1.Now())
+		revokedNow := syncGenerationHistory(im, metav1.Now())
 		if err := r.pruneGenerationHistory(ctx, im); err != nil {
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{RequeueAfter: time.Second}, r.Status().Update(ctx, im)
+		if err := r.Status().Update(ctx, im); err != nil {
+			return ctrl.Result{}, err
+		}
+		r.recordRevokedGenerations(im, revokedNow)
+		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	if revokedNow := syncGenerationHistory(im, metav1.Now()); revokedNow != nil {
 		if err := r.pruneGenerationHistory(ctx, im); err != nil {
@@ -188,11 +193,7 @@ func (r *RuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		if err := r.Status().Update(ctx, im); err != nil {
 			return ctrl.Result{}, err
 		}
-		if r.Recorder != nil {
-			for _, g := range revokedNow {
-				r.Recorder.Eventf(im, corev1.EventTypeWarning, "GenerationRevoked", "Runtime generation %d permanently revoked; new starts of revisions pinned to it fail and running Pods are not stopped", g)
-			}
-		}
+		r.recordRevokedGenerations(im, revokedNow)
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	if changed, err := r.collectRevocationTargets(ctx, im); err != nil {
@@ -497,4 +498,13 @@ func syncGenerationHistory(im *api.RuntimeImage, now metav1.Time) []int64 {
 		return nil
 	}
 	return revoked
+}
+
+func (r *RuntimeReconciler) recordRevokedGenerations(im *api.RuntimeImage, revoked []int64) {
+	if r.Recorder == nil {
+		return
+	}
+	for _, g := range revoked {
+		r.Recorder.Eventf(im, corev1.EventTypeWarning, "GenerationRevoked", "Runtime generation %d permanently revoked; new starts of revisions pinned to it fail and running Pods are not stopped", g)
+	}
 }

@@ -260,6 +260,32 @@ func TestClosedRuntimeAllowsExistingRevisionAndSameWorkloadRollout(t *testing.T)
 	}
 }
 
+func TestDaemonSetPodPinsItsPrefixedControllerRevision(t *testing.T) {
+	m, p := setup(t)
+	ctx := context.Background()
+	c := m.Reader.(client.Client)
+	delete(p.Annotations, pinKey)
+	ds := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "default", UID: "daemonset-uid"}}
+	if err := c.Create(ctx, ds); err != nil {
+		t.Fatal(err)
+	}
+	// DaemonSet Pods label only the hash; the revision is named <ds>-<hash>.
+	cr := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: "agent-5d8f7b9c4", UID: "rev-uid"}}
+	revisionOwnedBy(cr, "DaemonSet", "apps/v1", ds)
+	if err := c.Create(ctx, cr); err != nil {
+		t.Fatal(err)
+	}
+	ownedBy(p, "DaemonSet", "apps/v1", ds)
+	p.Labels = map[string]string{appsv1.ControllerRevisionHashLabelKey: "5d8f7b9c4"}
+	if err := m.Pin(ctx, p, "default", false); err != nil || podPinOf(t, p).Generation != 7 {
+		t.Fatalf("DaemonSet Pod could not pin its revision: %v", err)
+	}
+	_ = c.Get(ctx, client.ObjectKeyFromObject(cr), cr)
+	if cr.Annotations[pinKey] != p.Annotations[pinKey] || cr.Annotations[ownerKey] != string(ds.UID) {
+		t.Fatalf("DaemonSet revision pin not persisted with the DaemonSet owner: %v", cr.Annotations)
+	}
+}
+
 func TestClosedRuntimeRequiresSameWorkloadAndInventoryEpoch(t *testing.T) {
 	for _, scenario := range []string{"different workload", "different inventory epoch"} {
 		t.Run(scenario, func(t *testing.T) {
