@@ -36,8 +36,10 @@ fail immediately; application assertions and installation deadlines are not
 relaxed by this readiness check.
 
 The standalone `Kubernetes E2E` workflow runs `complete` weekly on `main`.
-Manual dispatch at an exact `expected_sha` also defaults to `complete` on both
-architectures. PR validation and Release Gate Tests reuse `.github/workflows/e2e.yml`
+Manual dispatch defaults to `complete` on both architectures and accepts either
+an exact `expected_sha` or `main` when dispatching the workflow on `main`. The
+`main` option pins the commit captured at dispatch, not a preselected commit.
+PR validation and Release Gate Tests reuse `.github/workflows/e2e.yml`
 with `pr`, the real Python baseline (`harness.py --scenario pr`, verified with
 `qualify.py --verify-pr`): admission/startup, the `brewlet k8s profile` CLI
 (list, status, create, add-runtime, remove-runtime and delete against the live
@@ -83,7 +85,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 integration-tests/live-v2/harness.py \
   --scenario control --work integration-tests/live-v2/run-control-20261017-01
 ```
 
-The workflow's `scenario` input defaults to `pr`; selecting `control`
+The reusable workflow's `scenario` input defaults to `pr`; selecting `control`
 retains real TLS bootstrap, startup fencing, Python execution, runtime
 rotations, observability, controller/provider-refusal cases and production
 cleanup, but omits accounting, formal remote-delivery negatives, Maven-node,

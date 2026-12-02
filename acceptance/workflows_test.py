@@ -324,6 +324,45 @@ class WorkflowTests(unittest.TestCase):
                     self.assertEqual((sha, *plan), (values["source"], values["scenario"],
                                                     json.loads(values["architectures"])))
 
+    def test_manual_e2e_main_alias_pins_the_dispatched_commit(self):
+        text = (ROOT / ".github/workflows/e2e.yml").read_text()
+        self.assertIn("WORKFLOW_REF: ${{ github.workflow_ref }}", text)
+        program = block(text, "Refuse unsupported execution contexts")
+        sha = "a" * 40
+        base = {"EVENT": "workflow_dispatch", "REF": "refs/heads/main",
+                "WORKFLOW_REF": "microsoft/brewlet/.github/workflows/e2e.yml@refs/heads/main",
+                "REPOSITORY": "microsoft/brewlet", "SOURCE": sha, "EXPECTED_SOURCE": "main",
+                "SCENARIO": "complete", "ARCHITECTURE": "both"}
+        cases = (
+            ({}, True),
+            ({"SOURCE": "b" * 40, "SCENARIO": "pr", "ARCHITECTURE": "arm64"}, True),
+            ({"REF": "refs/heads/candidate"}, False),
+            ({"REF": "refs/tags/main"}, False),
+            ({"WORKFLOW_REF": "microsoft/brewlet/.github/workflows/release-gate-tests.yml@refs/heads/main",
+              "SCENARIO": "pr", "ARCHITECTURE": "amd64"}, False),
+            ({"EVENT": "schedule", "SCENARIO": "pr", "ARCHITECTURE": "amd64"}, False),
+            ({"EVENT": "push", "REF": "refs/tags/v1.0.0", "SCENARIO": "pr"}, False),
+            ({"SOURCE": ""}, False),
+            ({"SOURCE": "main"}, False),
+            ({"SOURCE": "A" * 40}, False),
+            ({"EXPECTED_SOURCE": "b" * 40}, False),
+            ({"EXPECTED_SOURCE": sha,
+              "WORKFLOW_REF": "microsoft/brewlet/.github/workflows/release-gate-tests.yml@refs/heads/main",
+              "SCENARIO": "pr", "ARCHITECTURE": "amd64"}, True),
+        )
+        for overrides, success in cases:
+            with self.subTest(overrides=overrides), tempfile.TemporaryDirectory() as temporary:
+                output = Path(temporary) / "output"
+                env = dict(base, **overrides, GITHUB_OUTPUT=str(output))
+                result = subprocess.run(["bash", "-eu", "-c", program], env=env, capture_output=True)
+                self.assertEqual(success, result.returncode == 0, result.stderr.decode())
+                if success:
+                    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual(env["SOURCE"], values["source"])
+                    self.assertEqual(env["SCENARIO"], values["scenario"])
+                    self.assertEqual(["amd64", "arm64"] if env["ARCHITECTURE"] == "both"
+                                     else [env["ARCHITECTURE"]], json.loads(values["architectures"]))
+
     def test_dispatch_moved_head_bad_architecture_and_unknown_scope_fail_closed(self):
         text = (ROOT / ".github/workflows/e2e.yml").read_text()
         program = block(text, "Refuse unsupported execution contexts")

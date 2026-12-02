@@ -89,9 +89,10 @@ the [cleanup contract](operations.md#cleanup-and-revocation).
 | `Language Example E2E` (`language-e2e.yml`) | Weekly on `main`, manual dispatch for any branch, architecture and language (or all) | One matrix job per fixture (Python, Java, Node.js, .NET, PHP, WebAssembly) running its real-node runtime contract and rotation; Java also runs the Maven producer and WebAssembly runs the Wasmtime and Spin examples. Non-gating. |
 
 To run the same full suite on demand, select **Kubernetes E2E → Run workflow**,
-choose the branch, and enter its current 40-character commit SHA as `expected_sha`.
-Leave `scenario` at `complete` and `architecture` at `both`. If the branch
-has moved, the workflow fails before checkout rather than testing different code.
+choose `main`, and enter `main` as `expected_sha`. Leave `scenario` at `complete`
+and `architecture` at `both`. The run uses the immutable commit GitHub captures
+at dispatch. To test a previously selected commit or another branch, enter its
+full 40-character commit SHA instead; a mismatch fails before checkout.
 
 The [release workflow](supported-release.md#maintainers-cutting-a-release)
 runs Release Gate Tests, including the Python real E2E on both architectures, for
