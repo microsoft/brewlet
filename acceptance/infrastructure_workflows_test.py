@@ -43,6 +43,7 @@ class InfrastructureWorkflowTests(unittest.TestCase):
         self.assertTrue(text.startswith("version: 2\n"))
         expected = {
             "github-actions": {"/": ".github/workflows"},
+            "docker": {"/.github/builder": ".github/builder/Dockerfile"},
             "gomod": {"/": "go.mod"},
             "maven": {"/maven-plugin": "maven-plugin/pom.xml",
                       **{"/integration-tests/fixtures/java/" + name:
@@ -115,13 +116,29 @@ class InfrastructureWorkflowTests(unittest.TestCase):
 
     def test_new_workflows_pin_actions_and_do_not_expose_secrets(self):
         for name in ("codeql.yml", "site-deploy.yml", "pr.yml", "checks.yml", "release-gate-tests.yml",
-                     "language-e2e.yml"):
+                     "language-e2e.yml", "builder-image.yml"):
             text = (WORKFLOWS / name).read_text()
             self.assertIn("permissions:\n  contents: read", text)
             self.assertNotIn("secrets.", text)
             for action in re.findall(r"uses: (\S+)", text):
                 if not action.startswith("./"):
                     self.assertRegex(action, r"^[\w/-]+@[0-9a-f]{40}$")
+
+    def test_builder_image_matches_the_toolchain_pins_it_replaces(self):
+        dockerfile = (ROOT / ".github/builder/Dockerfile").read_text()
+        def arg(name):
+            return re.search(r"^ARG " + name + r"=(\S+)$", dockerfile, re.MULTILINE).group(1)
+        go = re.search(r"^go (\S+)$", (ROOT / "go.mod").read_text(), re.MULTILINE).group(1)
+        self.assertEqual(go, arg("GO_VERSION"))
+        dotnet = json.loads((ROOT / "integration-tests/fixtures/dotnet/global.json").read_text())
+        self.assertEqual(dotnet["sdk"]["version"], arg("DOTNET_SDK_VERSION"))
+        rust = (ROOT / "examples/wasm/spin-component/rust-toolchain.toml").read_text()
+        self.assertIn('channel = "' + arg("RUST_TOOLCHAIN") + '"', rust)
+        e2e = (WORKFLOWS / "e2e.yml").read_text()
+        self.assertIn("version: v" + arg("HELM_VERSION"), e2e)
+        self.assertIn("version: v" + arg("KUBECTL_VERSION"), e2e)
+        self.assertIn("sigs.k8s.io/kind@v" + arg("KIND_VERSION"), e2e)
+        self.assertTrue(arg("JDK_RELEASE").startswith("21."))
 
 
 if __name__ == "__main__":

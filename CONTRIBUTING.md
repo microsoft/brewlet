@@ -15,6 +15,26 @@ See the [security guidance](docs/security.md) for trust boundaries and
 Development requires Go 1.26 or newer. The optional Maven producer requires
 Maven and JDK 17+; Python 3.12+ is used by the validation tooling.
 
+Alternatively, use the builder image, which bundles every pinned tool needed to
+build, test and release Brewlet (Go, Temurin JDK 21 and Maven, Python 3.12 with
+the documentation dependencies, Node.js, the .NET SDK, Rust with
+`wasm32-wasip2`, PHP, the Docker CLI with Buildx, Helm, kubectl, kind, the
+GitHub CLI, syft, oras and ghx) for `linux/amd64` and `linux/arm64`. Only the
+[Builder Image workflow](.github/workflows/builder-image.yml) builds it from
+[`.github/builder/Dockerfile`](.github/builder/Dockerfile) and publishes it,
+with build provenance, to `ghcr.io/microsoft/brewlet-builder` as `latest` and
+`sha-<commit>`. Pin the digest when depending on it:
+
+```bash
+docker run --rm -it -v "$PWD:/workspace" \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  ghcr.io/microsoft/brewlet-builder:latest make test
+```
+
+Mount the Docker socket only for image builds and kind-based tests. When a pin
+in go.mod, the workflows or the fixtures changes, update the matching `ARG` and
+its checksums in the Dockerfile; the infrastructure workflow tests catch drift.
+
 ## Build the CLI from source
 
 ```bash

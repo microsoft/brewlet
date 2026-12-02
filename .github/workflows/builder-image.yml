@@ -1,0 +1,134 @@
+name: Builder Image
+
+# Builds the Brewlet builder image (.github/builder/Dockerfile): every tool needed
+# to build, test and release Brewlet. This workflow is the only producer.
+# Pull requests build both architectures without credentials; only main publishes
+# to ghcr.io/microsoft/brewlet-builder. The weekly run picks up base-image fixes.
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/builder/**"
+      - ".github/workflows/builder-image.yml"
+      - "scripts/release_tools.py"
+      - "site/requirements.txt"
+  pull_request:
+    paths:
+      - ".github/builder/**"
+      - ".github/workflows/builder-image.yml"
+      - "scripts/release_tools.py"
+      - "site/requirements.txt"
+  schedule:
+    - cron: "0 5 * * 1" # Monday, UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: builder-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/microsoft/brewlet-builder
+  PUBLISH: ${{ github.repository == 'microsoft/brewlet' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.architecture }})
+    strategy:
+      fail-fast: false
+      matrix:
+        architecture: [amd64, arm64]
+    runs-on: ${{ matrix.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          version: v0.32.1
+      - if: env.PUBLISH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build natively and push by digest on main
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+          REVISION: ${{ github.sha }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          output=type=cacheonly
+          if test "$PUBLISH" = true; then
+            output="type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true"
+          fi
+          docker buildx build --pull --platform "linux/$ARCHITECTURE" \
+            --file .github/builder/Dockerfile \
+            --label "org.opencontainers.image.source=$SOURCE" \
+            --label "org.opencontainers.image.revision=$REVISION" \
+            --label "org.opencontainers.image.licenses=MIT" \
+            --label "org.opencontainers.image.description=Toolchain for building, testing and releasing Brewlet" \
+            --output "$output" --metadata-file "$RUNNER_TEMP/metadata.json" .
+          if test "$PUBLISH" = true; then
+            digest="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata.json")"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            mkdir -p "$RUNNER_TEMP/digests"
+            touch "$RUNNER_TEMP/digests/${digest#sha256:}"
+          fi
+      - if: env.PUBLISH == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: builder-digest-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish multi-architecture image
+    needs: build
+    if: github.repository == 'microsoft/brewlet' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: builder-digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          version: v0.32.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Tag the index as latest and with the source commit
+        id: index
+        env:
+          REVISION: ${{ github.sha }}
+        run: |
+          cd "$RUNNER_TEMP/digests"
+          test "$(ls | wc -l)" -eq 2
+          docker buildx imagetools create --tag "$IMAGE:latest" --tag "$IMAGE:sha-$REVISION" \
+            $(printf "$IMAGE@sha256:%s " *)
+          digest="$(docker buildx imagetools inspect "$IMAGE:sha-$REVISION" --format '{{json .Manifest}}' | jq -r .digest)"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Published \`$IMAGE@$digest\` (\`latest\`, \`sha-$REVISION\`)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: ghcr.io/microsoft/brewlet-builder
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true
