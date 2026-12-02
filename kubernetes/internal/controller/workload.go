@@ -226,11 +226,12 @@ func workloadPods(ctx context.Context, r client.Reader, w restartWorkload) ([]co
 }
 
 // stalePods reports whether any running pod still runs, or may still run, an
-// older runtime generation (§7.6 Selection). Genuine lease bindings decide
-// first; a pod is treated as current only when a fresh, complete observation
-// of its node postdates its latest container start and lists no older binding
-// for it. Without such evidence the start-time rule applies, so uncertainty
-// fails toward restarting.
+// older runtime generation (§7.6 Selection). Older or foreign-epoch lease
+// bindings describe actual execution and take precedence over a pin. Otherwise
+// a valid same-epoch pin decides. Without one, a pod is treated as current
+// only when a fresh, complete observation of its node postdates its latest
+// container start and lists no older binding for it. Otherwise the start-time
+// rule applies, so uncertainty fails toward restarting.
 func stalePods(pods []corev1.Pod, im *api.RuntimeImage, now time.Time) bool {
 	for _, p := range pods {
 		if podOnOlderGeneration(p, im, now) {
@@ -244,13 +245,22 @@ func podOnOlderGeneration(p corev1.Pod, im *api.RuntimeImage, now time.Time) boo
 	if p.Status.Phase != corev1.PodRunning {
 		return false
 	}
-	if pinned := podPin(p, im); pinned > 0 {
-		latest, ok := im.LatestGeneration()
-		return ok && pinned < latest.Generation
-	}
+	latest, hasLatest := im.LatestGeneration()
 	for _, o := range im.Status.TaskObservations {
-		if slices.ContainsFunc(o.Bindings, func(b api.RuntimeTaskBinding) bool { return b.PodUID == p.UID }) {
+		if slices.ContainsFunc(o.Bindings, func(b api.RuntimeTaskBinding) bool {
+			return b.PodUID == p.UID && taskBindingIsOlder(b, im, latest, hasLatest)
+		}) {
 			return true
+		}
+	}
+	pin, err := node.ParsePin(p.Annotations[runtimeworkload.RuntimeGenerationAnnotation(im.Name)], im.Name)
+	if err == nil && pin.InventoryUID == string(im.UID) {
+		if im.GenerationRevoked(pin.Generation) {
+			return true
+		}
+		record, ok := im.GenerationRecord(pin.Generation)
+		if ok && record.Digest == pin.Digest {
+			return hasLatest && pin.Generation < latest.Generation
 		}
 	}
 	if leaseObservedCurrent(p, im, now) {
@@ -258,6 +268,17 @@ func podOnOlderGeneration(p corev1.Pod, im *api.RuntimeImage, now time.Time) boo
 	}
 	completed := im.Status.RotationCompletedAt
 	return completed != nil && p.Status.StartTime != nil && p.Status.StartTime.Before(completed)
+}
+
+func taskBindingIsOlder(b api.RuntimeTaskBinding, im *api.RuntimeImage, latest api.GenerationRecord, hasLatest bool) bool {
+	if b.InventoryUID != im.UID || im.GenerationRevoked(b.Generation) {
+		return true
+	}
+	record, ok := im.GenerationRecord(b.Generation)
+	if !ok || record.Digest != b.Digest {
+		return true
+	}
+	return !hasLatest || b.Generation < latest.Generation
 }
 
 func leaseObservedCurrent(p corev1.Pod, im *api.RuntimeImage, now time.Time) bool {
@@ -342,8 +363,9 @@ func restartBlockers(pods []corev1.Pod, im *api.RuntimeImage) []api.RestartBlock
 	return blocked
 }
 
-// podPin returns the generation admission pinned p to for im, or 0 when the
-// Pod carries no valid pin for this epoch.
+// podPin returns the generation carried by a parseable same-epoch pin, or 0
+// when there is no such pin. Restart selection separately validates the pin
+// against retained history, revocation state, and digest.
 func podPin(p corev1.Pod, im *api.RuntimeImage) int64 {
 	pin, err := node.ParsePin(p.Annotations[runtimeworkload.RuntimeGenerationAnnotation(im.Name)], im.Name)
 	if err != nil || pin.InventoryUID != string(im.UID) {
