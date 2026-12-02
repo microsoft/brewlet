@@ -68,6 +68,7 @@ func TestHelpAndDispatch(t *testing.T) {
 }
 
 func TestBuildDefaultsToPerReferenceLayoutAndPushFindsIt(t *testing.T) {
+	testDockerConfig(t, map[string]any{"credsStore": "does-not-exist-brewlet-test"})
 	t.Chdir(t.TempDir())
 	if e := os.MkdirAll("src", 0755); e != nil {
 		t.Fatal(e)

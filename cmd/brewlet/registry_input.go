@@ -24,7 +24,7 @@ type registryOptions struct {
 	Credentials map[string]registryCredential
 }
 
-func (o registryOptions) registry(ref string) (*artifact.Registry, error) {
+func (o registryOptions) registry(ctx context.Context, ref string) (*artifact.Registry, error) {
 	registry, err := artifact.NewRegistry(ref, o.Insecure)
 	if err != nil {
 		return nil, err
@@ -33,8 +33,11 @@ func (o registryOptions) registry(ref string) (*artifact.Registry, error) {
 		registry.Origin.Scheme = "https"
 	}
 	registry.Client.Timeout = 5 * time.Minute
-	credential := o.Credentials[registry.Origin.String()]
-	registry.Username, registry.Password = credential.Username, credential.Password
+	if credential, ok := o.Credentials[registry.Origin.String()]; ok {
+		registry.Username, registry.Password = credential.Username, credential.Password
+	} else if err := setDockerCredentials(ctx, registry); err != nil {
+		return nil, err
+	}
 	return registry, nil
 }
 
@@ -63,7 +66,7 @@ func pinnedInput(ctx context.Context, store artifact.Store, ref string, options 
 	if _, ok := named.(reference.Tagged); ok {
 		return target, fmt.Errorf("tag plus digest is not a canonical pinned input")
 	}
-	registry, err := options.registry(ref)
+	registry, err := options.registry(ctx, ref)
 	if err != nil {
 		return target, err
 	}

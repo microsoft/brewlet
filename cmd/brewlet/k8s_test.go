@@ -174,6 +174,7 @@ func TestK8sRuntimeListAndStatus(t *testing.T) {
 }
 
 func TestK8sRuntimeAddDryRunPinsDigest(t *testing.T) {
+	testDockerConfig(t, nil)
 	host, index := k8sFakeRegistry(t, []string{"PATH=/opt/python/bin:/usr/bin:/bin"})
 	c := k8sFakeClient(t, k8sProfile("web", api.RuntimeEntry{ID: "java-21"}), k8sNode("node-a", "arm64"))
 	out, stderr, err := k8sRun("runtime", "add", "python-3.12", "--image", host+"/golden/python:3.12", "--profile", "web", "--install", "OnDemand", "--dry-run")
@@ -210,6 +211,7 @@ func TestK8sRuntimeAddDryRunPinsDigest(t *testing.T) {
 }
 
 func TestK8sRuntimeAddRejects(t *testing.T) {
+	testDockerConfig(t, nil)
 	host, _ := k8sFakeRegistry(t, []string{"PATH=/app/bin:/usr/bin"})
 	k8sFakeClient(t, k8sProfile("web", api.RuntimeEntry{ID: "java-21"}), k8sNode("node-a", "amd64"))
 	cases := []struct {
@@ -232,6 +234,7 @@ func TestK8sRuntimeAddRejects(t *testing.T) {
 }
 
 func TestK8sRuntimeRotateRequiresYes(t *testing.T) {
+	testDockerConfig(t, nil)
 	host, index := k8sFakeRegistry(t, []string{"PATH=/opt/python/bin:/usr/bin"})
 	operator := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "brewlet", Name: "brewlet-operator"},
 		Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "operator", Args: []string{"--rotation-restarts=true"}}}}}}}

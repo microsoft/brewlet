@@ -15,8 +15,8 @@ walkthrough and framework-specific alternatives, see
 - A Brewlet CLI matching the plugin version, available on `PATH` or specified
   with `brewlet.executable` for the `build` and `push` goals.
 - A packaged project JAR and explicit image reference and platforms for `build`.
-- Registry credentials, when the registry requires them, in the environment
-  (see [Registry access](#registry-access)).
+- Registry credentials, when the registry requires them, through the environment
+  or Docker configuration (see [Registry access](#registry-access)).
 
 The version in `release.json` does not by itself establish that the plugin
 has been published. If a matching release is not available, build and install
@@ -205,13 +205,14 @@ build under that tag.
 
 Only the `push` goal contacts a registry. The plugin has no credential or TLS
 options, because `push` runs `brewlet push` as a child process that inherits
-Maven's environment, so you configure registry access with the same environment variables as the
-[CLI](cli-reference.md#registry-access):
+Maven's environment. It uses the same Docker configuration, helpers and
+environment variables as the [CLI](cli-reference.md#registry-access):
 
 | Variable | Meaning |
 | --- | --- |
 | `BREWLET_REGISTRY_USERNAME` | Username for registry basic or token authentication. |
 | `BREWLET_REGISTRY_PASSWORD` | Password or access token. Set it together with the username. |
+| `DOCKER_CONFIG` | Optional directory containing Docker's `config.json`; defaults to `~/.docker`. |
 | `SSL_CERT_FILE` | PEM file of additional CA certificates trusted for the registry, added to the system trust store. Use it for a registry with a private or self-signed CA. |
 
 Set them in the shell or CI step that runs Maven:
@@ -227,9 +228,9 @@ mvn package sh.brewlet:brewlet-maven-plugin:0.13.1:build \
   -Dbrewlet.mainClass=com.example.Main
 ```
 
-Credentials are not read from the POM, Maven `settings.xml` server entries or
-Docker credential helpers. Supply them from your CI secret store and keep
-them out of source control; see
+Credentials are not read from the POM or Maven `settings.xml` server entries.
+Configured Docker helpers execute from `PATH` in the Maven environment. Supply
+CI credentials from your secret store and keep them out of source control; see
 [Registry access and certificate trust](registry-trust.md#producer-access).
 
 Registries on `localhost` or `127.0.0.1` are reached over plain HTTP; all

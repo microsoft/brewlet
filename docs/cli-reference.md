@@ -175,10 +175,24 @@ brewlet k8s doctor
 
 ## Registry access
 
-The producer honors `BREWLET_REGISTRY_USERNAME`, `BREWLET_REGISTRY_PASSWORD` and
-an additional CA through `SSL_CERT_FILE`. Credentials are origin-bound.
-The release/observation commands require `BREWLET_REGISTRY_ORIGIN` with these
-environment credentials, or `--registry-auth FILE` for exact-origin mappings.
+Local CLI registry access uses explicit Brewlet credentials first, then Docker's
+`config.json` from `$DOCKER_CONFIG` or `~/.docker`. Docker selects the
+registry-specific `credHelpers` entry, then `credsStore`, then inline `auths`;
+configured helpers run `docker-credential-<name>` from `PATH`. A missing
+configuration or login permits anonymous access, while malformed configuration
+and helper failures are errors. Docker identity and registry tokens are not
+supported; username/password and helper access-token credentials are supported.
+`SSL_CERT_FILE` adds trusted CAs.
+
+Single-target commands use `BREWLET_REGISTRY_USERNAME` and
+`BREWLET_REGISTRY_PASSWORD` for their target origin. During runtime rotation,
+these credentials apply only to the new image's origin; the previous image's
+other registry is resolved separately. `verify` and `inventory` require
+`BREWLET_REGISTRY_ORIGIN` with these environment credentials, or accept
+`--registry-auth FILE` for exact-origin mappings. Explicit credentials take
+precedence for matching origins, and duplicate explicit origins are rejected.
+Credentials are not forwarded to another origin, including a separate token
+service. Docker helpers are not used by the dashboard or node provisioner.
 Use `--registry-scheme https` (`--registry-https` for `inventory`) for explicit
 TLS, including loopback registries. `--insecure` explicitly opts into HTTP; it
 is not a TLS verification bypass.

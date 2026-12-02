@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
 
 func TestRegistryCredentialsAreExplicitlyOriginScoped(t *testing.T) {
+	t.Setenv("DOCKER_CONFIG", t.TempDir())
 	t.Setenv("BREWLET_REGISTRY_USERNAME", "publisher")
 	t.Setenv("BREWLET_REGISTRY_PASSWORD", "test-password")
 	t.Setenv("BREWLET_REGISTRY_ORIGIN", "")
@@ -17,11 +19,11 @@ func TestRegistryCredentialsAreExplicitlyOriginScoped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	approved, err := options.registry("approved.example/apps/payload@sha256:" + strings.Repeat("a", 64))
+	approved, err := options.registry(context.Background(), "approved.example/apps/payload@sha256:"+strings.Repeat("a", 64))
 	if err != nil {
 		t.Fatal(err)
 	}
-	foreign, err := options.registry("unrelated.example/apps/payload@sha256:" + strings.Repeat("a", 64))
+	foreign, err := options.registry(context.Background(), "unrelated.example/apps/payload@sha256:"+strings.Repeat("a", 64))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,10 +12,14 @@ others.
 
 ## Producer access
 
-The CLI accepts `BREWLET_REGISTRY_USERNAME`, `BREWLET_REGISTRY_PASSWORD` and
-additional trust through `SSL_CERT_FILE`. Obtain credentials through your secret
-delivery system, keep them out of descriptors and source control, and scope
-them to the intended registry. Credential forwarding is origin-bound.
+The local CLI accepts `BREWLET_REGISTRY_USERNAME` and
+`BREWLET_REGISTRY_PASSWORD`, or Docker configuration and credential helpers.
+See [CLI registry access](cli-reference.md#registry-access) for configuration
+locations, precedence, helper execution and limitations. `SSL_CERT_FILE` adds
+trusted CAs. Obtain credentials through your secret delivery system, keep them
+out of descriptors and source control, and scope them to the intended registry.
+Credential forwarding is origin-bound, including for token services: credentials
+are not sent to a different token-service origin.
 
 `--registry-scheme https` explicitly selects TLS, including a loopback TLS
 registry. `--insecure` permits HTTP; it is not a certificate-verification
