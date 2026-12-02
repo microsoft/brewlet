@@ -26,7 +26,7 @@ the plugin from matching source:
 mvn -f maven-plugin/pom.xml install
 ```
 
-Use the plugin version matching the CLI; the examples below use `0.13.1`.
+Use the plugin version matching the CLI; the examples below use `0.14.0`.
 
 ## Goals
 
@@ -41,8 +41,8 @@ The `build` and `push` goals mirror the CLI's
 build and publish in one Maven command:
 
 ```sh
-mvn package sh.brewlet:brewlet-maven-plugin:0.13.1:build \
-  sh.brewlet:brewlet-maven-plugin:0.13.1:push \
+mvn package sh.brewlet:brewlet-maven-plugin:0.14.0:build \
+  sh.brewlet:brewlet-maven-plugin:0.14.0:push \
   -Dbrewlet.image=registry.example.com/apps/orders:v2 \
   -Dbrewlet.platforms=linux/amd64,linux/arm64 \
   -Dbrewlet.mainClass=com.example.Main
@@ -66,7 +66,7 @@ are not logged.
 Package the project before invoking the goal in the same Maven command:
 
 ```sh
-mvn package sh.brewlet:brewlet-maven-plugin:0.13.1:build \
+mvn package sh.brewlet:brewlet-maven-plugin:0.14.0:build \
   -Dbrewlet.image=registry.example.com/apps/orders:v2 \
   -Dbrewlet.platforms=linux/amd64,linux/arm64 \
   -Dbrewlet.mainClass=com.example.Main
@@ -127,7 +127,7 @@ process settings and compiler target in the project POM as follows. Omit
     <plugin>
       <groupId>sh.brewlet</groupId>
       <artifactId>brewlet-maven-plugin</artifactId>
-      <version>0.13.1</version>
+      <version>0.14.0</version>
       <configuration>
         <process>
           <command>
@@ -185,7 +185,7 @@ additional files such as CDS archives or agents, use the generic CLI's
 ### `push`
 
 ```sh
-mvn sh.brewlet:brewlet-maven-plugin:0.13.1:push \
+mvn sh.brewlet:brewlet-maven-plugin:0.14.0:push \
   -Dbrewlet.image=registry.example.com/apps/orders:v2
 ```
 
@@ -221,8 +221,8 @@ Set them in the shell or CI step that runs Maven:
 export BREWLET_REGISTRY_USERNAME=ci-bot
 export BREWLET_REGISTRY_PASSWORD="$REGISTRY_TOKEN"
 export SSL_CERT_FILE=/etc/ssl/private-registry-ca.pem   # only for a private CA
-mvn package sh.brewlet:brewlet-maven-plugin:0.13.1:build \
-  sh.brewlet:brewlet-maven-plugin:0.13.1:push \
+mvn package sh.brewlet:brewlet-maven-plugin:0.14.0:build \
+  sh.brewlet:brewlet-maven-plugin:0.14.0:push \
   -Dbrewlet.image=registry.example.com/apps/orders:v2 \
   -Dbrewlet.platforms=linux/amd64,linux/arm64 \
   -Dbrewlet.mainClass=com.example.Main
@@ -246,7 +246,7 @@ of these variables.
 ### `conformance`
 
 ```sh
-mvn sh.brewlet:brewlet-maven-plugin:0.13.1:conformance \
+mvn sh.brewlet:brewlet-maven-plugin:0.14.0:conformance \
   -Dbrewlet.fixtures=/path/to/conformance/artifact-v1.json \
   -Dbrewlet.conformanceResult=/path/to/results.json
 ```
