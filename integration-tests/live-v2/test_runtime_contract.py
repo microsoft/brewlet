@@ -126,17 +126,22 @@ class RuntimeContractTests(unittest.TestCase):
                 cold_rpc.verify_kubelet_timeout(h, "owned-worker")
 
     def test_cold_rpc_copy_keeps_actual_mounts_security_and_does_not_modify_kubelet_config(self):
-        original = {"metadata": {"name": "app", "attempt": 3}, "image": {"image": "old"},
+        image = "registry.test/app@sha256:" + "a" * 64
+        original = {"metadata": {"name": "app", "attempt": 3},
+                    "image": {"image": "sha256:" + "b" * 64, "user_specified_image": image},
                     "log_path": "app/3.log", "mounts": [{"host_path": "/owned/pod/volume"}],
                     "linux": {"security_context": {"readonly_rootfs": True}}}
         before = copy.deepcopy(original)
-        config = cold_rpc.container_config(original, "owned-probe", "registry.test/app@sha256:image")
+        config = cold_rpc.container_config(original, "owned-probe", image)
         self.assertEqual(before, original)
         self.assertEqual(original["linux"], config["linux"])
         self.assertEqual(original["mounts"], config["mounts"])
+        self.assertEqual(original["image"], config["image"])
         self.assertEqual({"name": "app", "attempt": 2**32 - 1}, config["metadata"])
         self.assertEqual("app", config["labels"]["io.kubernetes.container.name"])
         self.assertEqual("owned-probe.log", config["log_path"])
+        with self.assertRaises(Failure):
+            cold_rpc.container_config(original, "owned-probe", "registry.test/foreign")
 
     def test_initial_authority_probe_has_real_writable_host_access_but_no_valid_authority(self):
         h = SimpleNamespace(run_id="0123456789ab", node="owned-node", profile="owned-profile",

@@ -14,7 +14,9 @@ from harness import STORE, require
 def container_config(original, name, image):
     config = copy.deepcopy(original)
     config["metadata"]["attempt"] = 2**32 - 1
-    config["image"] = {"image": image, "user_specified_image": image}
+    require(config.get("image", {}).get("user_specified_image") == image
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", config["image"].get("image", "")),
+            "actual cold container image identity does not match the application")
     if "log_path" in config:
         config["log_path"] = name + ".log"
     elif "logPath" in config:
