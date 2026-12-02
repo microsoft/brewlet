@@ -159,7 +159,7 @@ def pathless_and_shadowed_runtime(h):
             "relative Exec adopted default/cwd search")
     bad = h.delivery.native_pod(h.arch, "pathless-relative")
     bad["metadata"]["annotations"]["runtime-image.brewlet.sh/app"] = rid
-    bad["spec"]["containers"][0].update(args=["native", "--probe"])
+    bad["spec"]["containers"][0].update(command=["native"], args=["--probe"])
     h.apply(bad)
     h.no_start("pathless-relative", "RuntimePATHRequired")
     h.record("actual numeric pathless execution, isolated runtime app, readonly and explicit volume parity",
