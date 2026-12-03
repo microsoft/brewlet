@@ -750,8 +750,7 @@ class ControlEdges:
                 # Install progress distinguishes a hung stage from a reconcile
                 # loop that never selects the new target.
                 "installStages": [redact(line, self.h.delivery.password)[:500]
-                    for line in lines if "runtime-install-stage" in line][-10:],
-                "tail": [redact(line, self.h.delivery.password)[:500] for line in lines[-8:]]})
+                    for line in lines if "runtime-install-stage" in line][-10:]})
         self.h.result["controlAcceptance"]["provisionerErrors"] = observations
 
     def capture_operator_errors(self, runtime_id):
