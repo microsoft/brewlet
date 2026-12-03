@@ -32,7 +32,15 @@ docker run --rm -it -v "$PWD:/workspace" \
   ghcr.io/microsoft/brewlet-builder:latest make test
 ```
 
-Mount the Docker socket only for image builds and kind-based tests. When a pin
+Mount the Docker socket only for image builds and kind-based tests.
+
+The [dev container](.devcontainer/devcontainer.json) runs the same builder
+image, pinned by digest, in VS Code or GitHub Codespaces. It adds a private
+Docker engine, so image builds, kind clusters and the live harness work without
+the host socket, and it keeps Go and Maven caches in named volumes across
+rebuilds. Dependabot bumps the digest after the builder image is republished.
+
+When a pin
 in go.mod, the workflows or the fixtures changes, update the matching `ARG` and
 its checksums in the Dockerfile; the infrastructure workflow tests catch drift.
 

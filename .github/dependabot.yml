@@ -11,7 +11,15 @@ updates:
     labels: [dependencies]
 
   - package-ecosystem: docker
-    directory: /.github/builder
+    directories:
+      - /.github/builder
+      - /.devcontainer
+    schedule:
+      interval: weekly
+    labels: [dependencies]
+
+  - package-ecosystem: devcontainers
+    directory: /
     schedule:
       interval: weekly
     labels: [dependencies]
