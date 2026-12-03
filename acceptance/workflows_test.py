@@ -31,11 +31,12 @@ class WorkflowTests(unittest.TestCase):
     def test_routine_and_qualification_share_fail_closed_native_contract_runner(self):
         checks = (ROOT / ".github/workflows/checks.yml").read_text()
         website = (ROOT / ".github/workflows/site-pages.yml").read_text()
+        website_build = (ROOT / ".github/actions/site-build/action.yml").read_text()
         callers = [(ROOT / ".github/workflows" / name).read_text() for name in ("pr.yml", "release-gate-tests.yml")]
         self.assertIn("python3 acceptance/run_check.py native-contracts", checks)
         self.assertEqual(["python3", "acceptance/native_contracts.py"], CHECKS["native-contracts"]["command"])
         for name in CHECKS:
-            self.assertEqual(1, (checks + website).count("python3 acceptance/run_check.py " + name), name)
+            self.assertEqual(1, (checks + website_build).count("python3 acceptance/run_check.py " + name), name)
         for text in [checks] + callers:
             self.assertNotIn("run_check.py all", text)
             self.assertNotIn("make acceptance", text)
@@ -52,6 +53,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("  workflow_call:", website)
         self.assertNotIn("  pull_request:", website)
         self.assertNotIn("  push:", website)
+        pr = (ROOT / ".github/workflows/pr.yml").read_text()
+        self.assertIn("uses: ./.github/workflows/site-pr-pages.yml", pr)
         self.assertEqual({"artifact", "shim", "node", "provisioner", "worker"}, set(SUITES))
         validate_output("--- PASS: required test\nPASS\n")
         for output in ("--- SKIP: required test\n--- PASS: unrelated\nPASS\n", "", "PASS\n"):
@@ -137,6 +140,8 @@ class WorkflowTests(unittest.TestCase):
         expect(["NOTICE.txt"], {"legal", "maven", "python", "website"})
         expect([".github/dependabot.yml"], {"python"})
         expect([".github/workflows/site-pages.yml"], {"go", "python", "website"}, ["actions"])
+        expect([".github/workflows/site-pr-pages.yml"], {"go", "python", "website"}, ["actions"])
+        expect([".github/actions/site-build/action.yml"], {"go", "python", "website"}, ["actions"])
         expect([".github/workflows/release.yml"], {"go", "python"}, ["actions"])
         expect(["pkg/runtime/x.go"], runtime, ["go"])
         expect(["go.sum", "docs/index.md"], runtime | {"website"}, ["go"])

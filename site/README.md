@@ -124,8 +124,13 @@ regenerates it with the rest of the site.
 ## Deployment
 
 `.github/workflows/site-pages.yml` is the read-only build used by Pages deployment
-and manual preview runs, not routine CI. It checks the exact source SHA, builds
-the site and uploads `brewlet-website-preview`. Pull requests do not run this workflow automatically and never deploy.
+and manual preview runs on `main`, not routine CI. It checks the exact source SHA,
+builds the site through `.github/actions/site-build` and uploads
+`brewlet-website-preview`.
+
+Pull requests call `.github/workflows/site-pr-pages.yml` when website files
+change. It checks out only the pull request head and uses the same shared build
+action; it never deploys.
 
 `.github/workflows/site-deploy.yml` publishes to the existing `brewlet.sh`
 GitHub Pages site after relevant changes reach `main`, or through manual

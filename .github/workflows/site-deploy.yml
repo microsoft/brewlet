@@ -10,6 +10,7 @@ on:
       - "LICENSE.txt"
       - ".github/workflows/site-pages.yml"
       - ".github/workflows/site-deploy.yml"
+      - ".github/actions/site-build/action.yml"
   # Republish /docs/ from the new latest release once a tagged release succeeds.
   workflow_run:
     workflows: [Release]
