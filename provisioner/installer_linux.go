@@ -65,8 +65,11 @@ func (i *ContainerdInstaller) Stage(ctx context.Context, r *api.RuntimeImage, ba
 	if i.Snapshotter == "" {
 		i.Snapshotter = "overlayfs"
 	}
+	phases := stagePhases{started: time.Now()}
+	defer phases.log(r)
 	wanted := platforms.Normalize(platforms.DefaultSpec())
 	declared, err := i.runtimePlatforms(ctx, r, []ocispec.Platform{wanted})
+	phases.mark("platforms")
 	if err != nil {
 		return "", m, err
 	}
@@ -101,6 +104,7 @@ func (i *ContainerdInstaller) Stage(ctx context.Context, r *api.RuntimeImage, ba
 	if err != nil {
 		return "", m, err
 	}
+	phases.mark("image")
 	if image.Target().Digest.String() != r.Status.Digest {
 		return "", m, fmt.Errorf("approved source digest mismatch")
 	}
@@ -114,6 +118,7 @@ func (i *ContainerdInstaller) Stage(ctx context.Context, r *api.RuntimeImage, ba
 			return "", m, err
 		}
 	}
+	phases.mark("unpack")
 	config := selected.Config
 	if r.Spec.User.UID <= 0 || r.Spec.User.UID >= 1<<32-1 || r.Spec.User.GID <= 0 || r.Spec.User.GID >= 1<<32-1 {
 		return "", m, fmt.Errorf("invalid runtime app identity")
@@ -178,6 +183,7 @@ func (i *ContainerdInstaller) Stage(ctx context.Context, r *api.RuntimeImage, ba
 		return stage, m, err
 	}
 	copyErr := copyRoot(ctx, source, root)
+	phases.mark("copy")
 	if err := i.fence(ctx); err != nil {
 		return stage, m, err
 	}
@@ -193,7 +199,30 @@ func (i *ContainerdInstaller) Stage(ctx context.Context, r *api.RuntimeImage, ba
 	if err := node.ValidateRoot(root, &m); err != nil {
 		return stage, m, err
 	}
+	phases.mark("validate")
 	return stage, m, nil
+}
+
+// stagePhases logs where staging time goes, so a slow install can be told
+// apart from a registry, snapshot or copy stall.
+type stagePhases struct {
+	started time.Time
+	last    time.Time
+	parts   []string
+}
+
+func (p *stagePhases) mark(name string) {
+	now := time.Now()
+	since := p.last
+	if since.IsZero() {
+		since = p.started
+	}
+	p.parts = append(p.parts, name+"="+now.Sub(since).Round(time.Millisecond).String())
+	p.last = now
+}
+
+func (p *stagePhases) log(r *api.RuntimeImage) {
+	log.Printf("runtime-install-stage-phases id=%s generation=%d %s", r.Name, r.Status.Generation, strings.Join(p.parts, " "))
 }
 
 func (i *ContainerdInstaller) removeStagingSnapshot(ctx context.Context, snapshots snapshotapi.Snapshotter, key string) {

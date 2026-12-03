@@ -6,7 +6,10 @@ from datetime import datetime, timezone
 import importlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
+import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -1194,13 +1197,25 @@ class ReleaseCASTests(unittest.TestCase):
 
     def test_admission_container_uses_importable_layout_and_valid_json_entrypoint(self):
         dockerfile = ce.release_dockerfile(RUN)
-        self.assertIn("COPY harness.py interceptor.py control_edges.py /acceptance/live-v2/", dockerfile)
+        self.assertIn("COPY acceptance /acceptance/", dockerfile)
         line = [v for v in dockerfile.splitlines() if v.startswith("ENTRYPOINT ")][0]
         command = json.loads(line[len("ENTRYPOINT "):])
         self.assertEqual(command[:2], ["python3", "-c"])
         self.assertIn("'/acceptance/live-v2'", command[2])
         self.assertIn("control_edges._serve_release_admission()", command[2])
         self.assertNotIn("production_cleanup()", command[2])
+
+    def test_admission_container_layout_imports_control_edges(self):
+        with tempfile.TemporaryDirectory() as root:
+            for source, target in ce.RELEASE_FIXTURE_FILES:
+                path = Path(root) / target
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, path)
+            # Rebase the container's absolute paths onto the copied layout.
+            code = ce.RELEASE_IMPORT.replace("'/acceptance/live-v2'", repr(root + "/acceptance/live-v2"))
+            result = subprocess.run([sys.executable, "-I", "-c", code], cwd=root,
+                                    capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_real_release_interceptor_mutates_once_then_requires_conflict_and_fresh_rv(self):
         engine = self.engine()

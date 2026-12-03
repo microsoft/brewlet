@@ -750,7 +750,8 @@ class ControlEdges:
                 # Install progress distinguishes a hung stage from a reconcile
                 # loop that never selects the new target.
                 "installStages": [redact(line, self.h.delivery.password)[:500]
-                    for line in lines if "runtime-install-stage" in line][-10:]})
+                    for line in lines if "runtime-install-stage" in line
+                    or "runtime-image-pull" in line][-16:]})
         self.h.result["controlAcceptance"]["provisionerErrors"] = observations
 
     def capture_operator_errors(self, runtime_id):
@@ -1606,11 +1607,20 @@ def _release_config(h):
             "operatorUsername": "system:serviceaccount:" + h.control_namespace + ":brewlet-operator"}
 
 
+# The admission container imports control_edges, whose harness import needs the
+# acceptance package and its qualification matrix at /acceptance (ROOT is "/").
+RELEASE_FIXTURE_FILES = tuple(
+    [(HERE / name, "acceptance/live-v2/" + name)
+     for name in ("harness.py", "interceptor.py", "control_edges.py")]
+    + [(ROOT / "acceptance" / name, "acceptance/" + name)
+       for name in ("__init__.py", "qualification.py", "evidence.py", "qualification-matrix.json")])
+RELEASE_IMPORT = "import sys; sys.path.insert(0, '/acceptance/live-v2'); import control_edges"
+
+
 def release_dockerfile(run_id):
-    command = ["python3", "-c", "import sys; sys.path.insert(0, '/acceptance/live-v2'); "
-               "import control_edges; control_edges._serve_release_admission()"]
+    command = ["python3", "-c", RELEASE_IMPORT + "; control_edges._serve_release_admission()"]
     return (f"FROM registry.brewlet.test/{run_id}/runtime/python:base\n"
-            "COPY harness.py interceptor.py control_edges.py /acceptance/live-v2/\n"
+            "COPY acceptance /acceptance/\n"
             "ENTRYPOINT " + json.dumps(command) + "\n")
 
 
@@ -1628,8 +1638,9 @@ def before_cleanup(h):
     name = "control-release-cas"
     directory = h.work / name
     directory.mkdir()
-    for source in (HERE / "harness.py", HERE / "interceptor.py", HERE / "control_edges.py"):
-        shutil.copy2(source, directory / source.name)
+    for source, target in RELEASE_FIXTURE_FILES:
+        (directory / target).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, directory / target)
     dockerfile = directory / "Dockerfile"
     dockerfile.write_text(release_dockerfile(h.run_id))
     tag = f"registry.brewlet.test/{h.run_id}/release-cas:fixture"
@@ -1669,12 +1680,7 @@ def before_cleanup(h):
              "metadata": {"name": name, "namespace": h.control_namespace},
              "spec": {"replicas": 1, "selector": {"matchLabels": {CASE: name}},
                       "template": {"metadata": {"labels": {OWNER: h.run_id, CASE: name}},
-                                   "spec": {"serviceAccountName": name,
-                                            # Infrastructure fixture, not a Brewlet workload: the
-                                            # preceding fallback test leaves the single Node fenced.
-                                            "tolerations": [{"key": FENCE, "operator": "Exists",
-                                                             "effect": "NoSchedule"}],
-                                            "containers": [{
+                                   "spec": {"serviceAccountName": name, "containers": [{
                                        "name": "interceptor", "image": tag, "imagePullPolicy": "Never",
                                        "env": [{"name": "CONFIG", "value": "/config/config.json"}],
                                        "readinessProbe": {"httpGet": {"scheme": "HTTPS",
