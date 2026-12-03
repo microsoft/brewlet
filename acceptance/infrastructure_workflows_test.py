@@ -43,7 +43,9 @@ class InfrastructureWorkflowTests(unittest.TestCase):
         self.assertTrue(text.startswith("version: 2\n"))
         expected = {
             "github-actions": {"/": ".github/workflows"},
-            "docker": {"/.github/builder": ".github/builder/Dockerfile"},
+            "docker": {"/.github/builder": ".github/builder/Dockerfile",
+                       "/.devcontainer": ".devcontainer/Dockerfile"},
+            "devcontainers": {"/": ".devcontainer/devcontainer.json"},
             "gomod": {"/": "go.mod"},
             "maven": {"/maven-plugin": "maven-plugin/pom.xml",
                       **{"/integration-tests/fixtures/java/" + name:
