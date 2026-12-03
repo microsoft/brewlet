@@ -411,8 +411,11 @@ class Lifecycle:
 
     def pod(self, rid, suffix, *, pin=None):
         name = "life-" + suffix + "-" + self.h.run_id
-        obj = self.h.pod(name, "python", bound=True, pin=pin)
+        obj = self.h.pod(name, "python", bound=True)
+        # Selection and pins are keyed by the dedicated runtime ID, not the fixture's.
         obj["metadata"]["annotations"]["runtime-image.brewlet.sh/app"] = rid
+        if pin is not None:
+            obj["metadata"]["annotations"]["runtime-generation.brewlet.sh/" + rid] = json.dumps(pin)
         container = obj["spec"]["containers"][0]
         container.update(args=["-c", MAIN], imagePullPolicy="IfNotPresent")
         container.pop("readinessProbe", None)
@@ -644,7 +647,8 @@ class Lifecycle:
             self.h.exec(name, ["python3", "-c", "print('old-task-survived-expiry')"])
             self.h.bypass_admission()
             try:
-                rejected = self.pod(rid, "expired-bound")
+                # The shim requires a pin before it reports the expired authorization.
+                rejected = self.pod(rid, "expired-bound", pin=pin(lease["runtime"]))
                 self.h.no_start(rejected, "RuntimeImageAuthorizationExpired", timeout=180)
                 self.pods.pop(rejected)
             finally:

@@ -300,6 +300,24 @@ class ProfileSafetyTests(unittest.TestCase):
         h.get.assert_not_called()
         h.node_exec.assert_not_called()
 
+    def test_dedicated_pod_pin_is_keyed_by_its_selected_runtime(self):
+        applied = []
+        h = SimpleNamespace(run_id=RUN, namespace="ns", profile="private",
+                            owned={("nodeprofile", "", "private"): "profile-uid"},
+                            pod=lambda name, language, **kwargs: {
+                                "metadata": {"name": name, "annotations": {
+                                    "runtime-image.brewlet.sh/app": "fixture-python"}},
+                                "spec": {"containers": [{"name": "app", "readinessProbe": {}}]}},
+                            apply=lambda obj: (applied.append(obj),
+                                               h.owned.__setitem__(("pod", "ns", obj["metadata"]["name"]), "uid")))
+        fixture = l.Lifecycle(h)
+        fixture.pod(RUNTIME, "old-epoch-pin", pin=l.pin(identity()))
+        annotations = applied[0]["metadata"]["annotations"]
+        self.assertEqual(RUNTIME, annotations["runtime-image.brewlet.sh/app"])
+        self.assertEqual(l.pin(identity()),
+                         json.loads(annotations["runtime-generation.brewlet.sh/" + RUNTIME]))
+        self.assertNotIn("runtime-generation.brewlet.sh/fixture-python", annotations)
+
     def test_pinned_inventory_deletion_must_be_refused_for_the_live_pod(self):
         denial = ("RuntimeImageReferenced: RuntimeImage x cannot be deleted while workloads "
                   "pin its generations: Pod ns/life-epoch-old (generation 1)")
