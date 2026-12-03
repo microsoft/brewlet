@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -115,6 +117,38 @@ class InfrastructureWorkflowTests(unittest.TestCase):
             self.assertNotIn(unsafe, preview)
         self.assertIn("group: site-preview-${{ github.workflow }}-${{ github.ref }}", preview)
         self.assertIn("group: pages\n  cancel-in-progress: false", text)
+
+    def test_site_build_checks_out_only_pr_heads_or_main_commits(self):
+        preview = (WORKFLOWS / "site-pages.yml").read_text()
+        guard = preview.split("      - name: Require the exact website source\n", 1)[1].split(
+            "\n      - ", 1)[0]
+        script = re.search(r"\n        run: \|\n((?:          .*\n)+)", guard + "\n").group(1)
+        script = "\n".join(line[10:] for line in script.splitlines())
+        cases = (
+            ("pull_request", "refs/pull/42/merge", "a" * 40, "a" * 40, "microsoft/brewlet", True),
+            ("workflow_dispatch", "refs/heads/main", "a" * 40, "a" * 40, "microsoft/brewlet", True),
+            ("push", "refs/heads/main", "a" * 40, "a" * 40, "microsoft/brewlet", True),
+            ("workflow_run", "refs/heads/main", "a" * 40, "a" * 40, "microsoft/brewlet", True),
+            ("workflow_dispatch", "refs/heads/feature", "a" * 40, "a" * 40, "microsoft/brewlet", False),
+            ("push", "refs/heads/feature", "a" * 40, "a" * 40, "microsoft/brewlet", False),
+            ("schedule", "refs/heads/main", "a" * 40, "a" * 40, "microsoft/brewlet", False),
+            ("workflow_dispatch", "refs/heads/main", "a" * 40, "b" * 40, "microsoft/brewlet", False),
+            ("workflow_dispatch", "refs/heads/main", "a" * 40, "a" * 40, "attacker/fork", False),
+        )
+        for event, ref, source, expected, repository, success in cases:
+            environment = {"EVENT": event, "REF": ref, "SOURCE_SHA": source,
+                           "EXPECTED_SOURCE": expected, "REPOSITORY": repository}
+            with tempfile.TemporaryDirectory() as temporary:
+                result = subprocess.run(["bash", "-eu", "-c", script], env=environment,
+                                        capture_output=True)
+            self.assertEqual(success, result.returncode == 0, (event, ref, source, expected))
+
+        self.assertIn(
+            "if: github.event_name == 'pull_request'\n        with:\n"
+            "          ref: ${{ github.event.pull_request.head.sha }}", preview)
+        self.assertIn(
+            "if: github.event_name != 'pull_request'\n        with:\n"
+            "          ref: ${{ github.sha }}", preview)
 
     def test_new_workflows_pin_actions_and_do_not_expose_secrets(self):
         for name in ("codeql.yml", "site-deploy.yml", "pr.yml", "checks.yml", "release-gate-tests.yml",

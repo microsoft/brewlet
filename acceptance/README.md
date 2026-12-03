@@ -105,8 +105,8 @@ A manual `complete` dispatch with `architecture=both` produces the 18 receipts i
 one run. Alternatively, dispatch `complete` separately on each architecture.
 Scheduled runs execute the same suites but are not eligible for the evidence index.
 Use the already completed CI run for ten distinct non-live filenames, plus a
-manual `site-pages.yml` run at the same immutable source for the two website
-receipts. These runs do not need repeating before every live debugging attempt.
+manual `site-pages.yml` run dispatched on `main` for the two website receipts.
+These runs do not need repeating before every live debugging attempt.
 Review each scope's actual inputs, source, native runner, assertions and cleanup.
 Stop on failure for review; do not retry or change inputs under old authorization.
 No source inspection, cross-build, partial pass or runner disposal substitutes
