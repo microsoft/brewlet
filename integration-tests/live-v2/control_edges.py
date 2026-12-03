@@ -941,7 +941,20 @@ class ControlEdges:
                     return False
                 verify_restart(image, workload, self.old[name], after, row, expected=expected)
                 return image, workload, after, row
-            image, workload, after, row = self.h.wait("native restart outcome " + name, outcome)
+            try:
+                image, workload, after, row = self.h.wait("native restart outcome " + name, outcome)
+            except Failure as error:
+                diagnostics = self.h.result["controlAcceptance"].get("workloadDiagnostics", {}).get(name)
+                pods = [{"uid": p["metadata"]["uid"], "phase": p.get("status", {}).get("phase"),
+                         "ready": pod_ready(p),
+                         "pin": p["metadata"].get("annotations", {}).get(PIN + rid)}
+                        for p in self.pods(name)]
+                image = self.image(rid)
+                raise Failure(str(error) + "; diagnostics: " + json.dumps(
+                    {"workload": diagnostics, "pods": pods,
+                     "imageGeneration": image.get("status", {}).get("generation"),
+                     "taskObservations": image.get("status", {}).get("taskObservations")},
+                    sort_keys=True, default=str)) from error
             original = self.workloads[name]["spec"]
             strategy_key = "strategy" if workload["kind"] == "Deployment" else "updateStrategy"
             require(workload["spec"].get(strategy_key) == original.get(strategy_key),
