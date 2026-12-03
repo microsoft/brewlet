@@ -737,15 +737,21 @@ class ControlEdges:
                     or pod.get("spec", {}).get("nodeName") != self.h.node):
                 continue
             response = self.h.kubectl("-n", self.h.control_namespace, "logs",
-                pod["metadata"]["name"], "-c", "provisioner", "--tail=100", check=False)
+                pod["metadata"]["name"], "-c", "provisioner", "--tail=400", check=False)
+            lines = response.stdout.splitlines()
             observations.append({
                 "podUID": pod["metadata"]["uid"], "phase": pod.get("status", {}).get("phase"),
                 "logReadSucceeded": response.returncode == 0,
                 "errors": [redact(line, self.h.delivery.password)[:2000]
-                    for line in response.stdout.splitlines() if any(marker in line for marker in (
+                    for line in lines if any(marker in line for marker in (
                         "provision-error:", "runtime binding observation unavailable:",
                         "staging reconciliation blocked:", "runtime collection blocked",
-                        "layer cache collection blocked:"))][-20:]})
+                        "layer cache collection blocked:"))][-20:],
+                # Install progress distinguishes a hung stage from a reconcile
+                # loop that never selects the new target.
+                "installStages": [redact(line, self.h.delivery.password)[:500]
+                    for line in lines if "runtime-install-stage" in line][-10:],
+                "tail": [redact(line, self.h.delivery.password)[:500] for line in lines[-8:]]})
         self.h.result["controlAcceptance"]["provisionerErrors"] = observations
 
     def capture_operator_errors(self, runtime_id):
