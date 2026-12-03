@@ -53,6 +53,12 @@ spec:
       expression: "'runtime-image.brewlet.sh/'"
     - name: oldMeta
       expression: "has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+    - name: newMeta
+      expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
+    # The API server rewrites this DaemonSet annotation from its template
+    # generation whenever the pod template changes, including the trigger patch.
+    - name: serverManagedAnnotation
+      expression: "request.resource.resource == 'daemonsets' ? 'deprecated.daemonset.template.generation' : ''"
     - name: oldTemplateAnnotations
       expression: "has(oldObject.spec.template.metadata.annotations) ? oldObject.spec.template.metadata.annotations : {}"
     - name: newTemplateAnnotations
@@ -118,7 +124,8 @@ spec:
       message: brewlet-operator must not change workload spec outside the pod template
     - expression: >-
         has(object.metadata.labels) == has(oldObject.metadata.labels) && (!has(object.metadata.labels) || object.metadata.labels == oldObject.metadata.labels) &&
-        has(object.metadata.annotations) == has(oldObject.metadata.annotations) && (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations) &&
+        variables.oldMeta.all(k, k == variables.serverManagedAnnotation || (k in variables.newMeta && variables.newMeta[k] == variables.oldMeta[k])) &&
+        variables.newMeta.all(k, k == variables.serverManagedAnnotation || k in variables.oldMeta) &&
         has(object.metadata.ownerReferences) == has(oldObject.metadata.ownerReferences) && (!has(object.metadata.ownerReferences) || object.metadata.ownerReferences == oldObject.metadata.ownerReferences) &&
         has(object.metadata.finalizers) == has(oldObject.metadata.finalizers) && (!has(object.metadata.finalizers) || object.metadata.finalizers == oldObject.metadata.finalizers)
       reason: Forbidden
