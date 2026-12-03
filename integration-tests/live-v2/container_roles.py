@@ -3,7 +3,10 @@
 import copy
 import json
 
-from harness import IDS, application_started, require, require_owned
+from harness import Failure, IDS, application_started, require, require_owned
+
+
+ENTRYPOINT_PREFIX = "brewlet-runtime-entrypoint argv="
 
 
 def sidecar(base, name, port, *, native=False):
@@ -21,10 +24,30 @@ def sidecar(base, name, port, *, native=False):
 def ephemeral(base, name, image=None):
     allowed = ("image", "imagePullPolicy", "securityContext", "env", "volumeMounts", "workingDir")
     result = {key: copy.deepcopy(base[key]) for key in allowed if key in base}
-    result.update(name=name, targetContainerName="app", args=["python3", "-c", "import time; time.sleep(600)"])
+    # Pod args follow the launch command (python3) after the runtime ENTRYPOINT.
+    result.update(name=name, targetContainerName="app", args=["-c", "import time; time.sleep(600)"])
     if image is not None:
         result["image"] = image
     return result
+
+
+def select(pod, language, *names):
+    # Selection is per container; ephemeral names must be reserved at Pod creation.
+    pod["metadata"]["annotations"].update(
+        {"runtime-image.brewlet.sh/" + name: IDS[language] for name in names})
+    return pod
+
+
+def initial_output(h, name, container, argv):
+    lines = h.kubectl("-n", h.namespace, "logs", name, "-c", container).stdout.splitlines()
+    require(len(lines) == 2 and lines[0].startswith(ENTRYPOINT_PREFIX),
+            "unexpected runtime ENTRYPOINT or output for " + container + ": " + repr(lines))
+    try:
+        observed = json.loads(lines[0][len(ENTRYPOINT_PREFIX):])
+    except json.JSONDecodeError as error:
+        raise Failure("invalid runtime ENTRYPOINT diagnostic for " + container) from error
+    require(observed == argv, "unexpected runtime ENTRYPOINT argv for " + container + ": " + repr(observed))
+    return lines[1]
 
 
 def add_ephemeral(h, name, container):
@@ -71,11 +94,15 @@ def denied(h, pod_name, container):
 def execute(h):
     require(hasattr(h, "delivery"), "container-role case requires real authenticated delivery")
     name = "container-roles"
-    pod = h.pod(name, "python")
+    pod = select(h.pod(name, "python"), "python",
+                 "setup", "native-sidecar", "regular-sidecar", "debug", "rejected-debug")
     base = pod["spec"]["containers"][0]
     setup = copy.deepcopy(base)
     probe = h.probe("python")
-    setup.update(name="setup", args=probe)
+    executable = h.executable("python")
+    require(probe[:len(executable)] == executable, "probe does not start with the launch command")
+    setup_args = probe[len(executable):]
+    setup.update(name="setup", args=setup_args)
     setup.pop("readinessProbe")
     pod["spec"]["initContainers"] = [setup, sidecar(base, "native-sidecar", 8001, native=True)]
     base["lifecycle"] = {"postStart": {"exec": {"command": [
@@ -86,7 +113,7 @@ def execute(h):
     h.apply(pod)
     ready = h.wait("actual main, init and both sidecar forms", lambda: h.ready(name))
     h.assert_report(h.http(name), "python", arguments=[], cwd="/app")
-    setup_report = h.kubectl("-n", h.namespace, "logs", name, "-c", "setup").stdout
+    setup_report = initial_output(h, name, "setup", executable + setup_args)
     h.assert_report(json.loads(setup_report), "python", arguments=["--probe", "two words"], cwd="/app")
     add_ephemeral(h, name, ephemeral(base, "debug"))
 
@@ -115,7 +142,7 @@ def execute(h):
     malformed = h.delivery.cases["malformed"]
     for role in ("init", "regular-sidecar", "native-sidecar"):
         bad_name = "invalid-role-" + role
-        bad = h.pod(bad_name, "python")
+        bad = select(h.pod(bad_name, "python"), "python", "rejected")
         candidate = copy.deepcopy(bad["spec"]["containers"][0])
         candidate.update(name="rejected", image=malformed)
         candidate.pop("readinessProbe")

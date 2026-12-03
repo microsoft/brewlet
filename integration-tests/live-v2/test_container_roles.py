@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock
 
 import container_roles as roles
-from harness import Failure, OWNER
+from harness import Failure, IDS, OWNER
 
 
 RUN = "123456abcdef"
@@ -46,6 +46,28 @@ class RoleTests(unittest.TestCase):
         self.assertEqual(ephemeral["targetContainerName"], "app")
         self.assertEqual(ephemeral["imagePullPolicy"], "Always")
         self.assertEqual(base["name"], "app")
+        # Pod args follow the launch command, so repeating python3 would run "python3 python3".
+        self.assertEqual(ephemeral["args"][0], "-c")
+
+    def test_select_reserves_every_role_without_replacing_main(self):
+        pod = {"metadata": {"annotations": {"runtime-image.brewlet.sh/app": IDS["python"]}}}
+        roles.select(pod, "python", "setup", "debug")
+        self.assertEqual(pod["metadata"]["annotations"], {
+            "runtime-image.brewlet.sh/" + name: IDS["python"] for name in ("app", "setup", "debug")})
+
+    def test_initial_output_requires_entrypoint_argv_before_report(self):
+        argv = ["python3", "/app/src/main.py", "--probe", "two words"]
+        diagnostic = roles.ENTRYPOINT_PREFIX + json.dumps(argv)
+        for stdout, valid in ((diagnostic + "\n{}\n", True), ("{}\n", False),
+                              (roles.ENTRYPOINT_PREFIX + json.dumps(["python3", *argv]) + "\n{}\n", False)):
+            with self.subTest(stdout=stdout):
+                h = SimpleNamespace(namespace="owned", kubectl=Mock(return_value=SimpleNamespace(stdout=stdout)))
+                if valid:
+                    self.assertEqual(roles.initial_output(h, "role", "setup", argv), "{}")
+                    self.assertEqual(h.kubectl.call_args.args, ("-n", "owned", "logs", "role", "-c", "setup"))
+                else:
+                    with self.assertRaises(Failure):
+                        roles.initial_output(h, "role", "setup", argv)
 
     def fixture(self, state):
         pod = {"metadata": {"name": "role", "uid": "owned-pod", "labels": {OWNER: RUN}},
