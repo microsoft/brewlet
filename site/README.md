@@ -6,7 +6,8 @@ contracts. A single light theme, keyboard-accessible language examples, copy con
 and responsive navigation require no npm runtime package, remote font or CDN.
 
 The video section includes the Devoxx Belgium 2026 recording and slides, plus
-Alex Soto's Brewlet video, with locally hosted thumbnails.
+Alex Soto's Brewlet video, with locally hosted thumbnails, and links to
+Abdellfetah Sghiouar's article on running Brewlet on GKE.
 
 MkDocs Material supplies the searchable documentation at `/docs/`, including
 Mermaid diagrams rendered by the locally bundled Mermaid JavaScript. Python
