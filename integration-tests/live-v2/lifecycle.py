@@ -40,6 +40,7 @@ RETAIN_SECONDS = 12
 CID = re.compile(r"[0-9a-f]{64}")
 UID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,127}")
 MAIN = "import time; time.sleep(1800)"
+ORPHAN_CONTAINER = "life-orphan"
 
 
 def fixture_id(run_id, purpose):
@@ -987,10 +988,14 @@ class Lifecycle:
         # teardown. The sandbox UID is invocation-owned CRI metadata, not a
         # fabricated Kubernetes object, lease, or cleanup receipt.
         sandbox_uid = str(uuid.uuid4())
+        # Selection is keyed by container name and the shim requires a per-ID pin;
+        # without both, the container would bypass Brewlet entirely.
         sandbox = {"metadata": {"name": "life-cri-" + self.h.run_id,
                                "namespace": self.h.namespace, "uid": sandbox_uid, "attempt": 0},
                    "log_directory": "/var/log/life-" + self.h.run_id,
-                   "annotations": {"runtime-image.brewlet.sh/app": rid},
+                   "annotations": {
+                       "runtime-image.brewlet.sh/" + ORPHAN_CONTAINER: rid,
+                       "runtime-generation.brewlet.sh/" + rid: json.dumps(pin(self.current(rid)))},
                    "linux": {"cgroup_parent": "system.slice",
                              "security_context": {"namespace_options": {"network": 2, "pid": 0}}}}
         initial = self.h.initial["python"]["pod"]
@@ -1000,12 +1005,12 @@ class Lifecycle:
                   if s.get("name") == "app" and "running" in s.get("state", {})]
         require(len(images) == 1 and re.fullmatch(r"sha256:[0-9a-f]{64}", images[0]),
                 "actual kubelet-resolved CRI image-config identity unavailable")
-        config = {"metadata": {"name": "life-orphan", "attempt": 0},
+        config = {"metadata": {"name": ORPHAN_CONTAINER, "attempt": 0},
                   "image": {"image": images[0], "user_specified_image": self.h.app_images["python"]},
                   "labels": {"io.kubernetes.pod.uid": sandbox_uid,
                              "io.kubernetes.pod.namespace": self.h.namespace,
                              "io.kubernetes.pod.name": sandbox["metadata"]["name"],
-                             "io.kubernetes.container.name": "life-orphan"},
+                             "io.kubernetes.container.name": ORPHAN_CONTAINER},
                   "args": ["-c", MAIN],
                   "envs": [{"key": "PYTHONPATH", "value": "/app/dependencies"}],
                   "log_path": "orphan.log",

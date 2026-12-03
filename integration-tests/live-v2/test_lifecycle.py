@@ -53,6 +53,7 @@ class WorkerRestartTests(unittest.TestCase):
                                     app_images={"python": "fixture@sha256:" + CONTAINER},
                                     initial={"python": {"pod": base}}, get=Mock(return_value=base))
         fixture.inventory = Mock(return_value=RUNTIME)
+        fixture.current = Mock(return_value=identity())
         return fixture
 
     def test_direct_cri_sandbox_declares_systemd_parent_and_shared_pod_pid_namespace(self):
@@ -80,6 +81,10 @@ class WorkerRestartTests(unittest.TestCase):
         self.assertEqual(container["labels"]["io.kubernetes.pod.namespace"], "private")
         self.assertEqual(container["labels"]["io.kubernetes.pod.name"], sandbox["metadata"]["name"])
         self.assertEqual(container["labels"]["io.kubernetes.container.name"], container["metadata"]["name"])
+        self.assertEqual(RUNTIME, sandbox["annotations"][
+            "runtime-image.brewlet.sh/" + container["metadata"]["name"]])
+        self.assertEqual(l.pin(identity()), json.loads(
+            sandbox["annotations"]["runtime-generation.brewlet.sh/" + RUNTIME]))
         self.assertEqual(container["image"],
                          {"image": "sha256:" + CONTAINER, "user_specified_image": "fixture@sha256:" + CONTAINER})
 
