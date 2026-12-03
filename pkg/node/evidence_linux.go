@@ -5,11 +5,13 @@ package node
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	tasksapi "github.com/containerd/containerd/api/services/tasks/v1"
 	"github.com/containerd/containerd/v2/client"
@@ -134,15 +136,9 @@ func (e LinuxEvidence) MountsGone(ctx context.Context, root string) (bool, error
 		mounts := filepath.Join(proc, p.Name(), "mountinfo")
 		f, err := os.Open(mounts)
 		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
 			stat, readErr := os.ReadFile(filepath.Join(proc, p.Name(), "stat"))
-			if readErr == nil {
-				end := strings.LastIndex(string(stat), ") ")
-				if end >= 0 && end+2 < len(stat) && (stat[end+2] == 'Z' || stat[end+2] == 'X') {
-					continue
-				}
+			if exitedMountEvidence(err, stat, readErr) {
+				continue
 			}
 			return false, fmt.Errorf("incomplete mount evidence: %w", err)
 		}
@@ -181,6 +177,20 @@ func (e LinuxEvidence) MountsGone(ctx context.Context, root string) (bool, error
 		}
 	}
 	return true, nil
+}
+
+// exitedMountEvidence reports whether a failed mountinfo open belongs to a
+// process that no longer has a mount namespace. Procfs returns EINVAL once an
+// exiting task has released its namespaces, before it becomes a zombie.
+func exitedMountEvidence(openErr error, stat []byte, statErr error) bool {
+	if os.IsNotExist(openErr) || errors.Is(openErr, syscall.EINVAL) || errors.Is(openErr, syscall.ESRCH) {
+		return true
+	}
+	if statErr != nil {
+		return os.IsNotExist(statErr) || errors.Is(statErr, syscall.ESRCH)
+	}
+	end := strings.LastIndex(string(stat), ") ")
+	return end >= 0 && end+2 < len(stat) && (stat[end+2] == 'Z' || stat[end+2] == 'X')
 }
 
 type filesystemMount struct {
