@@ -318,6 +318,24 @@ class ProfileSafetyTests(unittest.TestCase):
                          json.loads(annotations["runtime-generation.brewlet.sh/" + RUNTIME]))
         self.assertNotIn("runtime-generation.brewlet.sh/fixture-python", annotations)
 
+    def test_retired_generation_is_revoked_in_its_own_epoch_before_collection(self):
+        h = SimpleNamespace(run_id=RUN, profile="private",
+                            owned={("nodeprofile", "", "private"): "profile-uid"},
+                            wait=Mock())
+        fixture = l.Lifecycle(h)
+        fixture.guard = Mock()
+        built = []
+        fixture.replace_owned = Mock(side_effect=lambda kind, name, uid, build:
+                                     built.append(build({"spec": {"revokedGenerations": [7]}})))
+        fixture.inventories[RUNTIME] = {"uid": "inventory-new", "deleted": False}
+        with self.assertRaises(Failure):
+            fixture.revoke_generation(RUNTIME, identity())
+        fixture.replace_owned.assert_not_called()
+        fixture.inventories[RUNTIME]["uid"] = identity()["inventoryUID"]
+        fixture.revoke_generation(RUNTIME, identity())
+        self.assertEqual([7, identity()["generation"]], built[0]["spec"]["revokedGenerations"])
+        h.wait.assert_called_once()
+
     def test_pinned_inventory_deletion_must_be_refused_for_the_live_pod(self):
         denial = ("RuntimeImageReferenced: RuntimeImage x cannot be deleted while workloads "
                   "pin its generations: Pod ns/life-epoch-old (generation 1)")

@@ -452,6 +452,23 @@ class Lifecycle:
         self.h.delete("runtimeimage", rid)
         self.h.wait("real provisioner revocation tombstone", lambda: self.auth(rid).get("revoked"))
 
+    def revoke_generation(self, rid, identity):
+        # Nodes retain every authorized, unrevoked generation for pinned rollbacks,
+        # so a drained retired generation is collectable only once it is revoked.
+        self.guard()
+        require(epoch(identity)[0] == rid
+                and identity["inventoryUID"] == self.inventories[rid]["uid"],
+                "generation revocation is not scoped to the recorded inventory UID")
+        generation = identity["generation"]
+        def append(current):
+            revoked = current["spec"].setdefault("revokedGenerations", [])
+            if generation not in revoked:
+                revoked.append(generation)
+            return current
+        self.replace_owned("runtimeimage", rid, self.inventories[rid]["uid"], append)
+        self.h.wait("real node revocation of generation " + str(generation), lambda:
+            generation in self.auth(rid).get("revokedGenerations", []))
+
     def refused_deletion(self, rid, pod):
         response = self.h.kubectl(
             "delete", "--raw", f"/apis/{API}/runtimeimages/{rid}", "-f", "-",
@@ -681,6 +698,7 @@ class Lifecycle:
         self.drain_pod(recovered_name, recovered_lease)
         maintenance = self.reconnect_and_worker_recovery(name, obj, lease)
         self.drain_pod(name, lease)
+        self.revoke_generation(rid, lease["runtime"])
         self.h.wait("real production GC collects the drained retired generation", lambda:
             not self.exists(root_path(lease["runtime"])))
         require(self.mounts_gone(lease["runtime"]),
@@ -691,7 +709,7 @@ class Lifecycle:
                 "generation GC removed or changed the current approved runtime")
         require(not self.auth(rid).get("revoked"),
                 "retired generation GC was actually inventory revocation cleanup")
-        self.h.record("positive real GC grace retains recovered live leases then collects after actual drain",
+        self.h.record("positive real GC grace retains recovered live leases then collects a revoked generation after actual drain",
                       {"retired": lease["runtime"], "current": current,
                        "maintenance": maintenance, "oldRootGone": True}, ["LEASE-01", "LEASE-02"])
         self.revoke(rid)
