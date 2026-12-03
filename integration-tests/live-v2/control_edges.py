@@ -531,14 +531,23 @@ class ControlEdges:
         self.workloads[name] = self.h.apply(obj)
         return self.workloads[name]
 
-    def patch_workload(self, name, patch):
+    def patch_workload(self, name, patch, allow_rollout_triggers=False):
         require("status" not in patch, "acceptance must not write workload status")
         original = self.get_workload(name)
+        def spec(obj):
+            if not allow_rollout_triggers:
+                return obj["spec"], obj["metadata"].get("generation")
+            # The operator may still be installing a rotation trigger on an opted-in
+            # workload; only that concurrent write is tolerated.
+            value = copy.deepcopy(obj["spec"])
+            annotations = value["template"].get("metadata", {}).get("annotations", {})
+            for key in [k for k in annotations if k.startswith(ROLLOUT)]:
+                annotations.pop(key)
+            return value, None
         for attempt in range(6):
             obj = original if attempt == 0 else self.get_workload(name)
             require(obj["metadata"]["uid"] == original["metadata"]["uid"]
-                    and obj["metadata"].get("generation") == original["metadata"].get("generation")
-                    and obj["spec"] == original["spec"],
+                    and spec(obj) == spec(original),
                     "workload identity or spec changed during conditional patch")
             for field in ("annotations", "labels"):
                 for key in patch.get("metadata", {}).get(field, {}):
@@ -1071,7 +1080,7 @@ class ControlEdges:
         self.h.record("new genuine rotation supersedes deferred target without resuming paused workload",
                       {"superseded": old, "latest": latest}, ["ROT-08"])
         for name in list(self.workloads):
-            self.patch_workload(name, {"metadata": {"annotations": {OPT_IN: "false"}}})
+            self.patch_workload(name, {"metadata": {"annotations": {OPT_IN: "false"}}}, allow_rollout_triggers=True)
 
     def pacing(self):
         # Both targets start on 'before'; both replacement probes refuse 'after'.
@@ -1138,7 +1147,7 @@ class ControlEdges:
             require(row["reason"] == "RestartFailed"
                     and "progress deadline" in row.get("message", "").lower()
                     and not row.get("completedAt"), "timeout was counted as completed restart")
-            self.patch_workload("pace-" + str(i), {"metadata": {"annotations": {OPT_IN: "false"}}})
+            self.patch_workload("pace-" + str(i), {"metadata": {"annotations": {OPT_IN: "false"}}}, allow_rollout_triggers=True)
         self.h.record("cluster-wide maxConcurrent=1 across two runtime IDs; real unready rollouts time out",
                       {"deadlineSeconds": deadline, "sampleCount": len(self.pacing_samples),
                        "final": final, "notAContinuousAPIAudit": True},
@@ -1174,8 +1183,24 @@ class ControlEdges:
                                                   im["status"]["generation"],
                                                   im["status"]["rotation"].get("excludedNodes", []))
                 return row, diagnostic
-            row, diagnostic = self.h.wait("real bound replacement blocked/deferred on excluded Node",
-                                          deferred)
+            try:
+                row, diagnostic = self.h.wait("real bound replacement blocked/deferred on excluded Node",
+                                              deferred)
+            except RuntimeError as error:
+                im, workload = self.image(rid), self.get_workload("bound-excluded")
+                pods = [{"uid": p["metadata"]["uid"], "name": p["metadata"]["name"],
+                         "node": p.get("spec", {}).get("nodeName"),
+                         "phase": p.get("status", {}).get("phase"),
+                         "pin": p["metadata"].get("annotations", {}).get(PIN + rid),
+                         "containerStatuses": p.get("status", {}).get("containerStatuses")}
+                        for p in self.pods("bound-excluded")]
+                raise Failure(str(error) + "; diagnostics: " + json.dumps(
+                    {"record": restart_record(im, workload), "pods": pods,
+                     "imageGeneration": im.get("status", {}).get("generation"),
+                     "rotation": im.get("status", {}).get("rotation"),
+                     "workloadRollout": template_rollout(workload),
+                     "workloadStatus": workload.get("status")},
+                    sort_keys=True, default=str)) from error
             require(not row.get("completedAt"), "excluded-node timeout claimed completed restart")
             self.h.record("already-bound native replacement defers with actual Pod UID/node/pinned generation",
                           {"record": row, "blockedPod": diagnostic, "excludedNodes": excluded},
@@ -1189,7 +1214,7 @@ class ControlEdges:
                     (restart_record(self.image(rid), self.get_workload("bound-excluded")) or {})
                     .get("phase") == "Complete")
         self.verify_running_generation(recovered, self.image(rid), "before")
-        self.patch_workload("bound-excluded", {"metadata": {"annotations": {OPT_IN: "false"}}})
+        self.patch_workload("bound-excluded", {"metadata": {"annotations": {OPT_IN: "false"}}}, allow_rollout_triggers=True)
 
     def delete_object(self, kind, name, namespace=None):
         key = (kind.lower(), namespace or "", name)
