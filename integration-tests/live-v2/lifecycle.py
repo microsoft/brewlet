@@ -30,7 +30,8 @@ import re
 import time
 import uuid
 
-from harness import API, Failure, OWNER, STORE, require, require_owned, validate_run_id
+from harness import (API, INVENTORY_BYPASS, Failure, OWNER, STORE, require, require_owned,
+                     validate_run_id)
 
 
 PREFIXES = ("epoch", "idle", "cold", "recovery")
@@ -376,7 +377,7 @@ class Lifecycle:
                     "inventory was not genuinely finalized")
             del self.h.owned[key]
         obj = self.h.apply({"apiVersion": API, "kind": "RuntimeImage",
-            "metadata": {"name": rid},
+            "metadata": {"name": rid, "labels": {INVENTORY_BYPASS: rid}},
             "spec": {"source": {"image": self.h.runtime_images["python"][revision]},
                      "user": {"uid": 65532, "gid": 65532}}})
         self.inventories[rid] = {"uid": obj["metadata"]["uid"], "deleted": False}
@@ -448,6 +449,17 @@ class Lifecycle:
         self.h.delete("runtimeimage", rid)
         self.h.wait("real provisioner revocation tombstone", lambda: self.auth(rid).get("revoked"))
 
+    def refused_deletion(self, rid, pod):
+        response = self.h.kubectl(
+            "delete", "--raw", f"/apis/{API}/runtimeimages/{rid}", "-f", "-",
+            input=json.dumps({"apiVersion": "v1", "kind": "DeleteOptions", "dryRun": ["All"]}),
+            check=False)
+        require(response.returncode != 0 and "RuntimeImageReferenced" in response.stderr
+                and f"Pod {self.h.namespace}/{pod}" in response.stderr,
+                "API server did not refuse deleting an inventory pinned by a live Pod")
+        require(not self.h.get("runtimeimage", rid)["metadata"].get("deletionTimestamp"),
+                "refused inventory deletion still started finalization")
+
     def finalize(self, rid, old):
         require(epoch(old)[0] == rid and old["inventoryUID"] == self.inventories[rid]["uid"],
                 "cleanup is not scoped to the recorded inventory UID")
@@ -464,7 +476,13 @@ class Lifecycle:
         name = self.pod(rid, "epoch-old")
         obj, lease = self.ready(name)
         old = lease["runtime"]
-        self.revoke(rid)
+        self.refused_deletion(rid, name)
+        # Bound and bypass reference admission to prove the lease still blocks cleanup.
+        self.h.bypass_inventory_admission(rid)
+        try:
+            self.revoke(rid)
+        finally:
+            self.h.restore_inventory_admission()
         started = time.monotonic()
         while time.monotonic() - started < RETAIN_SECONDS:
             inventory = self.h.get("runtimeimage", rid)
@@ -477,9 +495,11 @@ class Lifecycle:
             require(self.exists(root_path(old) + "/rootfs"), "live leased root was collected")
             self.h.exec(name, ["python3", "-c", "print('lease-alive')"])
             time.sleep(2)
-        self.h.record("inventory deletion is blocked by a real UID-bound task lease",
+        self.h.record("admission refuses pinned inventory deletion; a bypassed deletion is "
+                      "still blocked by a real UID-bound task lease",
                       {"inventoryUID": old["inventoryUID"], "lease": lease,
-                       "podUID": obj["metadata"]["uid"]}, ["INV-05", "LEASE-01"])
+                       "podUID": obj["metadata"]["uid"], "deletionDenied": True},
+                      ["INV-05", "LEASE-01"])
         self.drain_pod(name, lease)
         self.finalize(rid, old)
         self.h.record("inventory deletion genuinely cleans roots and finalizes after drain",

@@ -37,6 +37,7 @@ NODE_IMAGE = "kindest/node@sha256:4613778f3cfcd10e615029370f5786704559103cf27bef
 REGISTRY_IMAGE = "registry@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e"
 CLI_USERLAND = "docker.io/library/python@sha256:34386ef0cb081344d7ec1c103ba398e6e9f64e9ab3a1509accc92a4e24a07258"
 OWNER = "acceptance.brewlet.test/run"
+INVENTORY_BYPASS = "acceptance.brewlet.test/inventory-admission-bypass"
 FENCE = "startup-taint.cluster-autoscaler.kubernetes.io/brewlet"
 API = "node.brewlet.sh/v1alpha1"
 IDS = {language: "fixture-" + language for language in FIXTURE_LANGUAGES}
@@ -1448,18 +1449,28 @@ class Harness:
         self.delete("pod", name, self.namespace, grace_seconds=1)
         self.wait(name + " removed", lambda: self.get("pod", name, self.namespace, absent=True) is None)
 
-    def bypass_admission(self):
-        # Only the invocation namespace bypasses the invocation chart's webhook.
-        configurations = self.get("mutatingwebhookconfigurations")["items"]
+    def release_webhook(self, kind, path, description):
+        configurations = self.get(kind + "s")["items"]
         candidates = [item for item in configurations
                       if item["metadata"].get("annotations", {}).get("meta.helm.sh/release-name") == self.cluster
                       and item["metadata"].get("annotations", {}).get("meta.helm.sh/release-namespace") == self.control_namespace
                       and item["metadata"].get("labels", {}).get("app.kubernetes.io/managed-by") == "Helm"
                       and any(hook.get("clientConfig", {}).get("service", {}).get("namespace") == self.control_namespace
-                              and hook.get("clientConfig", {}).get("service", {}).get("path") == "/mutate-pods"
+                              and hook.get("clientConfig", {}).get("service", {}).get("path") == path
                               for hook in item.get("webhooks", []))]
-        require(len(candidates) == 1, "exact private-release pod webhook could not be identified")
-        webhook = candidates[0]
+        require(len(candidates) == 1, f"exact private-release {description} webhook could not be identified")
+        return candidates[0]
+
+    def restore_webhook(self, kind, original, description):
+        obj = self.get(kind, original["metadata"]["name"])
+        require(obj["metadata"]["uid"] == original["metadata"]["uid"],
+                f"private {description} webhook was replaced; refusing restoration")
+        obj["webhooks"] = original["webhooks"]
+        self.kubectl("replace", "-f", "-", input=json.dumps(obj))
+
+    def bypass_admission(self):
+        # Only the invocation namespace bypasses the invocation chart's webhook.
+        webhook = self.release_webhook("mutatingwebhookconfiguration", "/mutate-pods", "pod")
         self.original_pod_webhook = copy.deepcopy(webhook)
         for hook in webhook["webhooks"]:
             if hook.get("clientConfig", {}).get("service", {}).get("path") == "/mutate-pods":
@@ -1469,11 +1480,22 @@ class Harness:
         self.kubectl("replace", "-f", "-", input=json.dumps(webhook))
 
     def restore_admission(self):
-        obj = self.get("mutatingwebhookconfiguration", self.original_pod_webhook["metadata"]["name"])
-        require(obj["metadata"]["uid"] == self.original_pod_webhook["metadata"]["uid"],
-                "private pod webhook was replaced; refusing restoration")
-        obj["webhooks"] = self.original_pod_webhook["webhooks"]
-        self.kubectl("replace", "-f", "-", input=json.dumps(obj))
+        self.restore_webhook("mutatingwebhookconfiguration", self.original_pod_webhook, "pod")
+
+    def bypass_inventory_admission(self, name):
+        # Only the RuntimeImage labeled with this name skips the reference guard.
+        webhook = self.release_webhook("validatingwebhookconfiguration", "/validate-runtimeimages",
+                                       "RuntimeImage")
+        self.original_inventory_webhook = copy.deepcopy(webhook)
+        for hook in webhook["webhooks"]:
+            if hook.get("clientConfig", {}).get("service", {}).get("path") == "/validate-runtimeimages":
+                hook.setdefault("objectSelector", {}).setdefault("matchExpressions", []).append(
+                    {"key": INVENTORY_BYPASS, "operator": "NotIn", "values": [name]})
+        self.kubectl("replace", "-f", "-", input=json.dumps(webhook))
+
+    def restore_inventory_admission(self):
+        self.restore_webhook("validatingwebhookconfiguration", self.original_inventory_webhook,
+                             "RuntimeImage")
 
     def rotated_vendor_versions(self, language, replacement):
         old = language + "-old"

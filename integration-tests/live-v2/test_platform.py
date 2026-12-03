@@ -172,5 +172,24 @@ class WebhookDiscoveryTests(unittest.TestCase):
             self.instance.restore_admission()
         self.instance.kubectl.assert_not_called()
 
+    def test_inventory_bypass_excludes_only_the_labeled_runtime_image(self):
+        hooks = [{"clientConfig": {"service": {"namespace": self.instance.control_namespace,
+                                               "path": path}}}
+                 for path in ("/validate-nodeprofiles", "/validate-runtimeimages")]
+        self.webhook["webhooks"] = hooks
+        self.instance.bypass_inventory_admission("life-epoch-0123456789ab")
+        args, kwargs = self.instance.kubectl.call_args
+        self.assertEqual(("replace", "-f", "-"), args)
+        profiles, runtimes = json.loads(kwargs["input"])["webhooks"]
+        self.assertNotIn("objectSelector", profiles)
+        self.assertEqual([{"key": harness.INVENTORY_BYPASS, "operator": "NotIn",
+                           "values": ["life-epoch-0123456789ab"]}],
+                         runtimes["objectSelector"]["matchExpressions"])
+        self.instance.get = Mock(return_value={"metadata": {"name": "brewlet-pods",
+                                                            "uid": "owned-webhook-uid"}})
+        self.instance.restore_inventory_admission()
+        restored = json.loads(self.instance.kubectl.call_args.kwargs["input"])
+        self.assertNotIn("objectSelector", restored["webhooks"][1])
+
 if __name__ == "__main__":
     unittest.main()

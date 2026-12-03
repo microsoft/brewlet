@@ -300,6 +300,25 @@ class ProfileSafetyTests(unittest.TestCase):
         h.get.assert_not_called()
         h.node_exec.assert_not_called()
 
+    def test_pinned_inventory_deletion_must_be_refused_for_the_live_pod(self):
+        denial = ("RuntimeImageReferenced: RuntimeImage x cannot be deleted while workloads "
+                  "pin its generations: Pod ns/life-epoch-old (generation 1)")
+        for returncode, stderr, ok in ((1, denial, True), (0, "", False),
+                                       (1, denial.replace("life-epoch-old", "other"), False)):
+            with self.subTest(returncode=returncode, stderr=stderr):
+                h = SimpleNamespace(run_id=RUN, namespace="ns", profile="private",
+                                    owned={("nodeprofile", "", "private"): "profile-uid"},
+                                    kubectl=Mock(return_value=SimpleNamespace(
+                                        returncode=returncode, stderr=stderr)),
+                                    get=Mock(return_value={"metadata": {}}))
+                fixture = l.Lifecycle(h)
+                if ok:
+                    fixture.refused_deletion(RUNTIME, "life-epoch-old")
+                else:
+                    with self.assertRaises(Failure):
+                        fixture.refused_deletion(RUNTIME, "life-epoch-old")
+                self.assertEqual(["All"], json.loads(h.kubectl.call_args.kwargs["input"])["dryRun"])
+
     def test_failed_profile_replace_never_updates_local_ownership_tracking(self):
         h = SimpleNamespace(run_id=RUN, profile="private",
                             owned={("nodeprofile", "", "private"): "profile-uid"},
