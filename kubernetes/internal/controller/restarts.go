@@ -327,6 +327,7 @@ func (e *RestartEngine) Reconcile(ctx context.Context, im *api.RuntimeImage) err
 			continue
 		}
 		if !allowPatches {
+			s.StartedAt = nil
 			e.outcome(w, s, "Pending", "RestartPending", "rotation participant set is converging; new restart patches are withheld")
 			continue
 		}
@@ -341,6 +342,9 @@ func (e *RestartEngine) Reconcile(ctx context.Context, im *api.RuntimeImage) err
 				limit = 5
 			}
 			if slots >= limit {
+				// The progress deadline bounds a reserved rollout; time queued for a
+				// slot, including after a failed patch released one, is not charged.
+				s.StartedAt = nil
 				e.outcome(w, s, "Pending", "RestartPending", "waiting for a cluster-wide rollout slot")
 				continue
 			}
@@ -382,6 +386,7 @@ func (e *RestartEngine) Reconcile(ctx context.Context, im *api.RuntimeImage) err
 				limit = 5
 			}
 			if used > limit {
+				s.StartedAt = nil
 				e.outcome(fresh, s, "Pending", "RestartPending", "controller settings changed; waiting for a global rollout slot")
 				continue
 			}

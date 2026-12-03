@@ -205,6 +205,28 @@ func TestRestartGlobalConcurrencyAndExpiredSlotRelease(t *testing.T) {
 		t.Fatal("expired rollout retained global slot")
 	}
 }
+func TestRestartQueuedSlotWaitDoesNotExpireUnpatchedIntent(t *testing.T) {
+	f := restartSetup(t)
+	d := f.deployment(t, "api")
+	f.image.Status.Restarts.Workloads = []api.WorkloadRestart{{Kind: "Deployment", Name: d.Name, Namespace: d.Namespace, UID: d.UID, InventoryUID: f.image.UID, Generation: f.image.Status.Generation, Phase: "Pending", Reason: "RestartPatchFailed", StartedAt: timePtr(f.now)}}
+	other := f.image.DeepCopy()
+	other.Name = "java-21"
+	other.UID = "other-epoch"
+	other.ResourceVersion = ""
+	other.Status.Restarts.Workloads = []api.WorkloadRestart{{Kind: "Deployment", Name: "other", Namespace: "apps", UID: "other-workload", InventoryUID: other.UID, Generation: other.Status.Generation, Phase: "Rolling", Reason: "RestartProgressing", StartedAt: timePtr(f.now)}}
+	if err := f.engine.Client.Create(context.Background(), other); err != nil {
+		t.Fatal(err)
+	}
+	f.run(t)
+	if f.patches != 0 || f.record(t, d.UID).Phase != "Pending" {
+		t.Fatal("cluster concurrency limit exceeded")
+	}
+	f.now = f.now.Add(11 * time.Minute)
+	f.run(t)
+	if r := f.record(t, d.UID); f.patches != 1 || r.Phase != "Rolling" {
+		t.Fatalf("slot wait expired unpatched restart intent: patches=%d %+v", f.patches, r)
+	}
+}
 func TestRestartColdAndExcludedPodDeadlineDeferredThenRecovery(t *testing.T) {
 	for _, excluded := range []bool{false, true} {
 		t.Run(fmt.Sprint(excluded), func(t *testing.T) {
