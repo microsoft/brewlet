@@ -302,6 +302,31 @@ def blocked_pod_evidence(record, pods, target, excluded):
     raise Failure("Deferred record lacks an actual matching blocked Pod UID")
 
 
+def admission_denied_evidence(record, workload, pods, target, excluded):
+    """Prove a bound replacement was refused by Brewlet admission, not bypassed."""
+    require(record and record.get("phase") == "Deferred"
+            and record.get("reason") == "RestartDeferred"
+            and "NoCompatibleRuntime" in record.get("message", ""),
+            "admission-refused rollout was not explicitly deferred")
+    node = workload.get("spec", {}).get("template", {}).get("spec", {}).get("nodeName")
+    require(node and any(n.get("name") == node and n.get("uid") for n in excluded),
+            "admission-refused replacement is not bound to an excluded Node")
+    denials = [c for c in workload.get("status", {}).get("conditions", [])
+               if c.get("type") == "ReplicaFailure" and c.get("status") == "True"
+               and '"pods.brewlet.sh"' in c.get("message", "")
+               and "NoCompatibleRuntime" in c.get("message", "")]
+    require(denials, "no genuine Brewlet admission denial for the bound replacement")
+    retained = []
+    for pod in pods:
+        pins = [json.loads(v) for k, v in pod["metadata"].get("annotations", {}).items()
+                if k.startswith(PIN)]
+        require(all(pin.get("generation") != target for pin in pins),
+                "a replacement pinned to the excluded target was admitted")
+        retained.append({"uid": pod["metadata"]["uid"], "node": pod.get("spec", {}).get("nodeName"),
+                         "pinnedGenerations": sorted(pin.get("generation") for pin in pins)})
+    return {"node": node, "denial": denials[0]["message"], "retainedPods": retained}
+
+
 def fixture_node(obj, run_id, expected_uid, live_node):
     require_owned(obj, run_id, expected_uid)
     require(obj.get("kind") == "Node" and obj["metadata"]["name"] != live_node
@@ -1193,9 +1218,12 @@ class ControlEdges:
                 row = restart_record(im, workload)
                 if not row or row["phase"] != "Deferred":
                     return False
-                diagnostic = blocked_pod_evidence(row, self.pods("bound-excluded"),
-                                                  im["status"]["generation"],
-                                                  im["status"]["rotation"].get("excludedNodes", []))
+                pods = self.pods("bound-excluded")
+                target = im["status"]["generation"]
+                excluded_nodes = im["status"]["rotation"].get("excludedNodes", [])
+                if "NoCompatibleRuntime" in row.get("message", ""):
+                    return row, admission_denied_evidence(row, workload, pods, target, excluded_nodes)
+                diagnostic = blocked_pod_evidence(row, pods, target, excluded_nodes)
                 return row, diagnostic
             try:
                 row, diagnostic = self.h.wait("real bound replacement blocked/deferred on excluded Node",

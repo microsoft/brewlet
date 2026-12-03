@@ -900,6 +900,34 @@ class BlockedPodTests(unittest.TestCase):
                 ce.blocked_pod_evidence(row(phase, blockedPods=[self.blocked()]),
                                         [self.waiting_pod()], 2, [])
 
+    def admission_case(self):
+        w = workload()
+        w["spec"]["template"].setdefault("spec", {})["nodeName"] = "excluded-node"
+        w["status"] = {"conditions": [{"type": "ReplicaFailure", "status": "True", "message":
+            'admission webhook "pods.brewlet.sh" denied the request: NoCompatibleRuntime: bound node'}]}
+        record = row("Deferred", message="replacement Pod admission refused: NoCompatibleRuntime")
+        return record, w, [{"uid": "excluded-uid", "name": "excluded-node"}]
+
+    def test_admission_denied_bound_replacement_is_genuine_deferral(self):
+        record, w, excluded = self.admission_case()
+        evidence = ce.admission_denied_evidence(record, w, [pod()], 3, excluded)
+        self.assertEqual(evidence["node"], "excluded-node")
+        self.assertEqual(evidence["retainedPods"][0]["pinnedGenerations"], [2])
+
+    def test_admission_denied_evidence_rejects_unproven_denials(self):
+        record, w, excluded = self.admission_case()
+        cases = {
+            "admitted target pin": (record, w, [pod()], 2, excluded),
+            "not excluded": (record, w, [pod()], 3, [{"uid": "x", "name": "other"}]),
+            "failed": (dict(record, phase="Failed"), w, [pod()], 3, excluded),
+            "foreign denial": (record, {**w, "status": {"conditions": [dict(
+                w["status"]["conditions"][0], message="NoCompatibleRuntime elsewhere")]}},
+                [pod()], 3, excluded),
+        }
+        for name, args in cases.items():
+            with self.subTest(name), self.assertRaises(ce.Failure):
+                ce.admission_denied_evidence(*args)
+
 
 class APIRequestTests(unittest.TestCase):
     def node(self):

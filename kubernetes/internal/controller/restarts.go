@@ -293,6 +293,10 @@ func (e *RestartEngine) Reconcile(ctx context.Context, im *api.RuntimeImage) err
 				e.outcome(w, s, "Complete", "RestartComplete", "workload controller reports availability and no running pod is observed or presumed on an older runtime generation")
 				continue
 			}
+			if w.admissionDenied != "" && (w.nativeFailure != "" || e.expired(*s)) {
+				e.outcome(w, s, "Deferred", "RestartDeferred", "replacement Pod admission refused for lack of a compatible runtime (for example, a Pod bound to an excluded node): "+w.admissionDenied)
+				continue
+			}
 			if w.nativeFailure != "" {
 				e.outcome(w, s, "Failed", "RestartFailed", "Deployment progress deadline exceeded: "+w.nativeFailure)
 				continue

@@ -284,6 +284,35 @@ func TestRestartNativeDeadlineFailsAndReleasesSlot(t *testing.T) {
 	}
 }
 
+func TestRestartAdmissionDeniedReplacementDefersAndReleasesSlot(t *testing.T) {
+	f := restartSetup(t)
+	d := f.deployment(t, "a-bound-excluded")
+	next := f.deployment(t, "z-next")
+	f.run(t)
+	ctx := context.Background()
+	_ = f.engine.Client.Get(ctx, client.ObjectKeyFromObject(d), d)
+	d.Status.ObservedGeneration = d.Generation
+	d.Status.Conditions = []appsv1.DeploymentCondition{
+		{Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue, Reason: "FailedCreate",
+			Message: `admission webhook "pods.brewlet.sh" denied the request: NoCompatibleRuntime: bound node does not offer every selected runtime`},
+		{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded", Message: "timed out"},
+	}
+	_ = f.engine.Client.Status().Update(ctx, d)
+	f.run(t)
+	r := f.record(t, d.UID)
+	if r.Phase != "Deferred" || r.Reason != "RestartDeferred" || r.CompletedAt != nil || !strings.Contains(r.Message, "NoCompatibleRuntime") {
+		t.Fatalf("runtime admission denial reported as rollout failure: %+v", r)
+	}
+	if f.record(t, next.UID).Phase != "Rolling" || f.patches != 2 {
+		t.Fatal("admission-denied deferral retained rollout slot")
+	}
+	f.healthyDeployment(t, d)
+	f.run(t)
+	if f.record(t, d.UID).Phase != "Complete" || f.patches != 2 {
+		t.Fatal("recovery after admission denial repatched or was not observed")
+	}
+}
+
 func TestRestartFailedInstallDeadlineReleasesSlotAndObservesRecovery(t *testing.T) {
 	f := restartSetup(t)
 	d := f.deployment(t, "a-failed-install")
