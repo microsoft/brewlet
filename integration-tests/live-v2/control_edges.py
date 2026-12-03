@@ -1664,7 +1664,12 @@ def before_cleanup(h):
              "metadata": {"name": name, "namespace": h.control_namespace},
              "spec": {"replicas": 1, "selector": {"matchLabels": {CASE: name}},
                       "template": {"metadata": {"labels": {OWNER: h.run_id, CASE: name}},
-                                   "spec": {"serviceAccountName": name, "containers": [{
+                                   "spec": {"serviceAccountName": name,
+                                            # Infrastructure fixture, not a Brewlet workload: the
+                                            # preceding fallback test leaves the single Node fenced.
+                                            "tolerations": [{"key": FENCE, "operator": "Exists",
+                                                             "effect": "NoSchedule"}],
+                                            "containers": [{
                                        "name": "interceptor", "image": tag, "imagePullPolicy": "Never",
                                        "env": [{"name": "CONFIG", "value": "/config/config.json"}],
                                        "readinessProbe": {"httpGet": {"scheme": "HTTPS",
@@ -1675,8 +1680,19 @@ def before_cleanup(h):
                                                 {"name": "tls", "secret": {"secretName": name + "-tls"}},
                                                 {"name": "config", "secret": {
                                                     "secretName": name + "-config"}}]}}}})
-    h.kubectl("-n", h.control_namespace, "rollout", "status",
-              "deployment/" + name, "--timeout=120s", timeout=150)
+    rollout = h.kubectl("-n", h.control_namespace, "rollout", "status",
+                        "deployment/" + name, "--timeout=120s", timeout=150, check=False)
+    if rollout.returncode != 0:
+        pods = [{"name": p["metadata"]["name"], "nodeName": p.get("spec", {}).get("nodeName"),
+                 "phase": p.get("status", {}).get("phase"),
+                 "conditions": p.get("status", {}).get("conditions"),
+                 "containerStatuses": p.get("status", {}).get("containerStatuses")}
+                for p in h.get("pods", namespace=h.control_namespace)["items"]
+                if p["metadata"].get("labels", {}).get(CASE) == name]
+        taints = h.node_snapshot().get("spec", {}).get("taints", [])
+        raise Failure("release CAS fixture did not become ready: " + (rollout.stdout + rollout.stderr)[-500:]
+                      + "; diagnostics: " + json.dumps({"pods": pods, "nodeTaints": taints},
+                                                       sort_keys=True, default=str))
     h.wait("release interceptor reads its exact invocation configuration", lambda:
            h.kubectl("-n", h.control_namespace, "exec", "deployment/" + name, "--",
                      "python3", "-c",
