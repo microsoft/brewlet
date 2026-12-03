@@ -655,12 +655,15 @@ class ControlEdges:
         except RuntimeError as error:
             try:
                 self.capture_provisioning_diagnostics()
+                self.capture_provisioner_errors()
+                self.capture_operator_errors(runtime_id)
             except Exception as diagnostic_error:
                 self.h.result["controlAcceptance"]["diagnosticFailure"] = str(diagnostic_error)
             acceptance = self.h.result["controlAcceptance"]
             raise Failure(str(error) + "; diagnostics: " + json.dumps(
                 {key: acceptance.get(key) for key in (
-                    "rotationDiagnostics", "provisioningDiagnostics", "diagnosticFailure")},
+                    "rotationDiagnostics", "provisioningDiagnostics", "provisionerErrors",
+                    "operatorErrors", "diagnosticFailure")},
                 sort_keys=True, default=str)) from error
 
     def capture_provisioning_diagnostics(self):
@@ -719,6 +722,17 @@ class ControlEdges:
                         "staging reconciliation blocked:", "runtime collection blocked",
                         "layer cache collection blocked:"))][-20:]})
         self.h.result["controlAcceptance"]["provisionerErrors"] = observations
+
+    def capture_operator_errors(self, runtime_id):
+        from delivery import redact
+        response = self.h.kubectl("-n", self.h.control_namespace, "logs",
+            "deployment/brewlet-operator", "--tail=2000", check=False, timeout=40)
+        self.h.result["controlAcceptance"]["operatorErrors"] = {
+            "logReadSucceeded": response.returncode == 0,
+            "lines": [redact(line, self.h.delivery.password)[:1000]
+                for line in response.stdout.splitlines()
+                if "error" in line.lower() and (runtime_id in line or self.h.profile in line
+                                                or "RuntimeImage" in line or "NodeProfile" in line)][-25:]}
 
     def assert_base_intact(self):
         for language, initial in self.h.initial.items():
