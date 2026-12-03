@@ -1,7 +1,9 @@
 """Offline guards for preview links and strict documentation sources."""
 
 import importlib.util
+import io
 from pathlib import Path
+import tarfile
 import unittest
 import unittest.mock
 
@@ -65,6 +67,39 @@ class SiteTests(unittest.TestCase):
         source = (ROOT / "site/scripts/build.py").read_text()
         self.assertIn('"--strict"', source)
         self.assertNotIn("deploy-pages", source)
+
+    def test_release_docs_reuse_installed_diagram_libraries(self):
+        from types import SimpleNamespace
+        import tempfile
+        build = load("build")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            site = root / "site"
+            installed = site / "notices/node_modules"
+            for name in ("mermaid/dist/mermaid.min.js", "svg-pan-zoom/dist/svg-pan-zoom.min.js"):
+                asset = installed / name
+                asset.parent.mkdir(parents=True, exist_ok=True)
+                asset.write_text(name)
+
+            archive = io.BytesIO()
+            with tarfile.open(fileobj=archive, mode="w") as tar:
+                package = tarfile.TarInfo("site/notices/package.json")
+                package.size = 2
+                tar.addfile(package, io.BytesIO(b"{}"))
+
+            def check_release_dependencies(source, destination, **env):
+                archived = source / "site/notices/node_modules"
+                self.assertTrue(archived.is_symlink())
+                self.assertEqual(archived.resolve(), installed)
+                for name in ("mermaid/dist/mermaid.min.js", "svg-pan-zoom/dist/svg-pan-zoom.min.js"):
+                    self.assertEqual((archived / name).read_text(), name)
+                self.assertEqual(env["BREWLET_DOCS_REF"], "v1.2.3")
+
+            with unittest.mock.patch.object(build, "SITE", site), \
+                 unittest.mock.patch.object(build.subprocess, "run",
+                                            return_value=SimpleNamespace(stdout=archive.getvalue())), \
+                 unittest.mock.patch.object(build, "mkdocs", side_effect=check_release_dependencies):
+                build.build_release("v1.2.3")
 
     def test_parser_preserves_fragment_and_relative_links(self):
         spec = importlib.util.spec_from_file_location("site_check", Path(__file__).with_name("check.py"))
