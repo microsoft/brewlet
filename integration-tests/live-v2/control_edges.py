@@ -1183,8 +1183,30 @@ class ControlEdges:
             require(not any(r and r["phase"] == "Complete" for r in rows),
                     "unready application rollout was reported complete")
             time.sleep(1)
-        require(final is not None and saw_blocked_pending,
-                "did not prove a real globally queued rollout and deadline slot handoff")
+        if final is None or not saw_blocked_pending:
+            try:
+                self.capture_provisioner_errors()
+                pods = {}
+                for i in range(len(self.ids)):
+                    pods["pace-" + str(i)] = [{
+                        "name": p["metadata"]["name"],
+                        "rollout": any(key.startswith(ROLLOUT) for key in
+                                       p.get("metadata", {}).get("annotations", {})),
+                        "phase": p.get("status", {}).get("phase"),
+                        "ready": pod_ready(p),
+                        "conditions": [{k: c.get(k) for k in ("type", "status", "reason")}
+                                       for c in p.get("status", {}).get("conditions", [])],
+                        "waiting": [c.get("state", {}).get("waiting", {}).get("reason")
+                                    for c in p.get("status", {}).get("containerStatuses", [])]}
+                        for p in self.pods("pace-" + str(i))]
+                self.h.result["controlAcceptance"]["pacingPods"] = pods
+            except Exception as diagnostic_error:
+                self.h.result["controlAcceptance"]["diagnosticFailure"] = str(diagnostic_error)
+            acceptance = self.h.result["controlAcceptance"]
+            raise Failure("did not prove a real globally queued rollout and deadline slot handoff; "
+                          "diagnostics: " + json.dumps({key: acceptance.get(key) for key in (
+                              "pacingDiagnostics", "pacingPods", "provisionerErrors",
+                              "diagnosticFailure")}, sort_keys=True, default=str))
         ordered = sorted(final, key=lambda r: timestamp(r["startedAt"]))
         require(timestamp(ordered[1]["startedAt"]) - timestamp(ordered[0]["startedAt"])
                 >= deadline - 1, "second global slot started before first deadline expired")
