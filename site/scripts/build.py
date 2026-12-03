@@ -100,7 +100,14 @@ def build_release(ref):
                                  cwd=ROOT, check=True, capture_output=True).stdout
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(temp, filter="data")
-        mkdocs(Path(temp), DOCS, BREWLET_DOCS_REF=ref)
+        source = Path(temp)
+        installed = SITE / "notices/node_modules"
+        if installed.is_dir():
+            # git archive omits ignored dependencies, but the release hook needs these pinned assets.
+            archived = source / "site/notices/node_modules"
+            archived.parent.mkdir(parents=True, exist_ok=True)
+            archived.symlink_to(installed, target_is_directory=True)
+        mkdocs(source, DOCS, BREWLET_DOCS_REF=ref)
 
 
 def pages(root, exclude=None):
