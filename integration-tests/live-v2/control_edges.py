@@ -643,12 +643,16 @@ class ControlEdges:
                                      for c in status.get("conditions", []))) else False
         try:
             return self.h.wait("controller RotationComplete " + runtime_id, observed)
-        except RuntimeError:
+        except RuntimeError as error:
             try:
                 self.capture_provisioning_diagnostics()
             except Exception as diagnostic_error:
                 self.h.result["controlAcceptance"]["diagnosticFailure"] = str(diagnostic_error)
-            raise
+            acceptance = self.h.result["controlAcceptance"]
+            raise Failure(str(error) + "; diagnostics: " + json.dumps(
+                {key: acceptance.get(key) for key in (
+                    "rotationDiagnostics", "provisioningDiagnostics", "diagnosticFailure")},
+                sort_keys=True, default=str)) from error
 
     def capture_provisioning_diagnostics(self):
         node = self.h.node_snapshot()
