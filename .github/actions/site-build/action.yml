@@ -1,0 +1,40 @@
+name: Build Brewlet website
+description: Install pinned site dependencies, validate contracts and assemble the static website
+inputs:
+  source_sha:
+    description: Immutable source SHA used in build receipts
+    required: true
+  github_token:
+    description: Read-only token used to resolve the latest published release
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      with:
+        python-version: "3.12"
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      with:
+        node-version: "24"
+    - name: Install pinned documentation dependencies
+      shell: bash
+      run: python -m pip install -r site/requirements.txt
+    - name: Verify browser dependency notices
+      shell: bash
+      run: |
+        npm ci --ignore-scripts --prefix site/notices
+        make site-notices-check
+    - name: Resolve the latest published release for /docs/
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        REPOSITORY: ${{ github.repository }}
+        SOURCE_SHA: ${{ inputs.source_sha }}
+      run: |
+        tag="$(gh api "repos/$REPOSITORY/releases/latest" --jq .tag_name)"
+        [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+        echo "BREWLET_DOCS_RELEASE=$tag" >> "$GITHUB_ENV"
+        echo "Documentation: /docs/ from $tag, /docs/main/ from $SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+    - name: Check contracts, strictly build docs and assemble static preview
+      shell: bash
+      run: python3 acceptance/run_check.py documentation

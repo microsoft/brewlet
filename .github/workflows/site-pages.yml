@@ -25,42 +25,33 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       PYTHONDONTWRITEBYTECODE: "1"
-      SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      SOURCE_SHA: ${{ github.sha }}
     steps:
-      - name: Require the exact website source
+      - name: Require the exact trusted website source
         env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
           EXPECTED_SOURCE: ${{ inputs.expected_sha }}
         run: |
+          test "$REPOSITORY" = microsoft/brewlet
+          case "$EVENT" in
+            workflow_dispatch|push|workflow_run) test "$REF" = refs/heads/main ;;
+            *) exit 1 ;;
+          esac
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$EXPECTED_SOURCE" =~ ^[0-9a-f]{40}$ ]]
           test "$SOURCE_SHA" = "$EXPECTED_SOURCE"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ env.SOURCE_SHA }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      - uses: ./.github/actions/site-build
         with:
-          python-version: "3.12"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: "24"
-      - name: Install pinned documentation dependencies
-        run: python -m pip install -r site/requirements.txt
-      - name: Verify browser dependency notices
-        run: |
-          npm ci --ignore-scripts --prefix site/notices
-          make site-notices-check
-      - name: Resolve the latest published release for /docs/
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          tag="$(gh api "repos/$REPOSITORY/releases/latest" --jq .tag_name)"
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          echo "BREWLET_DOCS_RELEASE=$tag" >> "$GITHUB_ENV"
-          echo "Documentation: /docs/ from $tag, /docs/main/ from $SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
-      - name: Check contracts, strictly build docs and assemble static preview
-        run: python3 acceptance/run_check.py documentation
+          source_sha: ${{ env.SOURCE_SHA }}
+          github_token: ${{ github.token }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

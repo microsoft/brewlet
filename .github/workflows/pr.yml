@@ -81,6 +81,7 @@ jobs:
                 Makefile|acceptance/*) everything=true ;;
                 .github/workflows/site-*) go=true python=true website=true ;;
                 .github/workflows/*) go=true python=true ;;
+                .github/actions/site-build/*) go=true python=true website=true ;;
                 .github/*) python=true ;;
                 docs/README.md) go=true python=true website=true ;;
                 specs/*) python=true website=true ;;
@@ -182,7 +183,7 @@ jobs:
     name: Website
     needs: context
     if: needs.context.outputs.website == 'true'
-    uses: ./.github/workflows/site-pages.yml
+    uses: ./.github/workflows/site-pr-pages.yml
     with:
       expected_sha: ${{ needs.context.outputs.source }}
 

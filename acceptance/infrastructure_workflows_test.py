@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -116,15 +118,73 @@ class InfrastructureWorkflowTests(unittest.TestCase):
         self.assertIn("group: site-preview-${{ github.workflow }}-${{ github.ref }}", preview)
         self.assertIn("group: pages\n  cancel-in-progress: false", text)
 
+    def test_trusted_site_build_checks_out_main_commits_only(self):
+        preview = (WORKFLOWS / "site-pages.yml").read_text()
+        guard = preview.split("      - name: Require the exact trusted website source\n", 1)[1].split(
+            "\n      - ", 1)[0]
+        script = re.search(r"\n        run: \|\n((?:          .*\n)+)", guard + "\n").group(1)
+        script = "\n".join(line[10:] for line in script.splitlines())
+        cases = (
+            ("workflow_dispatch", "refs/heads/main", "a" * 40, "a" * 40, "microsoft/brewlet", True),
+            ("push", "refs/heads/main", "a" * 40, "a" * 40, "microsoft/brewlet", True),
+            ("workflow_run", "refs/heads/main", "a" * 40, "a" * 40, "microsoft/brewlet", True),
+            ("pull_request", "refs/pull/42/merge", "a" * 40, "a" * 40, "microsoft/brewlet", False),
+            ("workflow_dispatch", "refs/heads/feature", "a" * 40, "a" * 40, "microsoft/brewlet", False),
+            ("push", "refs/heads/feature", "a" * 40, "a" * 40, "microsoft/brewlet", False),
+            ("schedule", "refs/heads/main", "a" * 40, "a" * 40, "microsoft/brewlet", False),
+            ("workflow_dispatch", "refs/heads/main", "a" * 40, "b" * 40, "microsoft/brewlet", False),
+            ("workflow_dispatch", "refs/heads/main", "a" * 40, "a" * 40, "attacker/fork", False),
+        )
+        for event, ref, source, expected, repository, success in cases:
+            environment = {"EVENT": event, "REF": ref, "SOURCE_SHA": source,
+                           "EXPECTED_SOURCE": expected, "REPOSITORY": repository}
+            with tempfile.TemporaryDirectory() as temporary:
+                result = subprocess.run(["bash", "-eu", "-c", script], env=environment,
+                                        capture_output=True)
+            self.assertEqual(success, result.returncode == 0, (event, ref, source, expected))
+
+        self.assertIn("ref: ${{ github.sha }}", preview)
+        self.assertNotIn("github.event.pull_request.head.sha", preview)
+
+    def test_pr_site_preview_is_reusable_only_by_pull_request_runs(self):
+        preview = (WORKFLOWS / "site-pr-pages.yml").read_text()
+        self.assertEqual(["  workflow_call:"], [
+            line for line in preview.split("\non:\n", 1)[1].split("\npermissions:", 1)[0].splitlines()
+            if line.startswith("  ") and not line.startswith("   ")
+        ])
+        guard = preview.split("      - name: Require the exact pull request website source\n", 1)[1].split(
+            "\n      - ", 1)[0]
+        script = re.search(r"\n        run: \|\n((?:          .*\n)+)", guard + "\n").group(1)
+        script = "\n".join(line[10:] for line in script.splitlines())
+        cases = (
+            ("pull_request", "a" * 40, "a" * 40, "microsoft/brewlet", True),
+            ("workflow_dispatch", "a" * 40, "a" * 40, "microsoft/brewlet", False),
+            ("pull_request", "a" * 40, "b" * 40, "microsoft/brewlet", False),
+            ("pull_request", "a" * 40, "a" * 40, "attacker/fork", False),
+        )
+        for event, source, expected, repository, success in cases:
+            environment = {"EVENT": event, "SOURCE_SHA": source,
+                           "EXPECTED_SOURCE": expected, "REPOSITORY": repository}
+            result = subprocess.run(["bash", "-eu", "-c", script], env=environment,
+                                    capture_output=True)
+            self.assertEqual(success, result.returncode == 0, (event, source, expected))
+        self.assertIn("ref: ${{ github.event.pull_request.head.sha }}", preview)
+        self.assertNotIn("workflow_dispatch:", preview)
+        self.assertIn("uses: ./.github/actions/site-build", preview)
+
     def test_new_workflows_pin_actions_and_do_not_expose_secrets(self):
-        for name in ("codeql.yml", "site-deploy.yml", "pr.yml", "checks.yml", "release-gate-tests.yml",
-                     "language-e2e.yml", "builder-image.yml"):
+        for name in ("codeql.yml", "site-deploy.yml", "site-pages.yml", "site-pr-pages.yml", "pr.yml",
+                     "checks.yml", "release-gate-tests.yml", "language-e2e.yml", "builder-image.yml"):
             text = (WORKFLOWS / name).read_text()
             self.assertIn("permissions:\n  contents: read", text)
             self.assertNotIn("secrets.", text)
             for action in re.findall(r"uses: (\S+)", text):
                 if not action.startswith("./"):
                     self.assertRegex(action, r"^[\w/-]+@[0-9a-f]{40}$")
+        action = (ROOT / ".github/actions/site-build/action.yml").read_text()
+        self.assertNotIn("secrets.", action)
+        for uses in re.findall(r"uses: (\S+)", action):
+            self.assertRegex(uses, r"^[\w/-]+@[0-9a-f]{40}$")
 
     def test_builder_image_matches_the_toolchain_pins_it_replaces(self):
         dockerfile = (ROOT / ".github/builder/Dockerfile").read_text()
