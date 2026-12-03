@@ -643,7 +643,7 @@ class ControlEdges:
                                      for c in status.get("conditions", []))) else False
         try:
             return self.h.wait("controller RotationComplete " + runtime_id, observed)
-        except Failure:
+        except RuntimeError:
             try:
                 self.capture_provisioning_diagnostics()
             except Exception as diagnostic_error:
@@ -943,7 +943,7 @@ class ControlEdges:
                 return image, workload, after, row
             try:
                 image, workload, after, row = self.h.wait("native restart outcome " + name, outcome)
-            except Failure as error:
+            except RuntimeError as error:
                 diagnostics = self.h.result["controlAcceptance"].get("workloadDiagnostics", {}).get(name)
                 pods = [{"uid": p["metadata"]["uid"], "phase": p.get("status", {}).get("phase"),
                          "ready": pod_ready(p),
