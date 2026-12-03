@@ -11,6 +11,10 @@ runtime image `ENTRYPOINT` like a downstream Dockerfile does, so the golden
 image's launcher always runs first. No Kubernetes admission-policy workaround is
 needed.
 
+The local and cluster deployments were also checked with the released 0.14.0
+CLI and Helm chart on Linux arm64, including the servlet, JSP, CSS and
+JavaScript. The observations below describe the earlier experiment.
+
 ## Runtime composition
 
 ```mermaid
@@ -95,7 +99,7 @@ the NodeProfile became Ready.
 
 ## Reproduce locally
 
-Use a Brewlet CLI and chart that include #422 (runtime `ENTRYPOINT` support) on `PATH`, Docker/buildx and Maven. From the
+Use the released Brewlet 0.14.0 CLI on `PATH`, Docker/buildx and Maven. From the
 repository root:
 
 ```sh
@@ -150,7 +154,7 @@ NODE=brewlet-tomcat-hardened-experiment-control-plane
 docker exec "$NODE" mkdir -p "/etc/containerd/certs.d/$REGISTRY"
 docker cp registry-hosts.toml "$NODE:/etc/containerd/certs.d/$REGISTRY/hosts.toml"
 helm install brewlet oci://ghcr.io/microsoft/charts/brewlet \
-  --version 0.11.1 --namespace brewlet --create-namespace --wait --timeout 5m
+  --version 0.14.0 --namespace brewlet --create-namespace --wait --timeout 5m
 
 docker buildx build --platform "linux/$ARCH" --provenance=false \
   -f Dockerfile.golden --output type=oci,dest=build/golden.tar .
