@@ -5,8 +5,8 @@ replacing Java-specific claims and unsupported release commands with the current
 contracts. A single light theme, keyboard-accessible language examples, copy controls
 and responsive navigation require no npm runtime package, remote font or CDN.
 
-The Devoxx Belgium 2026 section carries over the recording, slides and local
-thumbnail from `brewlet-0.x-java`.
+The video section includes the Devoxx Belgium 2026 recording and slides, plus
+Alex Soto's Brewlet video, with locally hosted thumbnails.
 
 MkDocs Material supplies the searchable documentation at `/docs/`, including
 Mermaid diagrams rendered by the locally bundled Mermaid JavaScript. Python
