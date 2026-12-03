@@ -1,0 +1,14 @@
+ARG JULIA_IMAGE=julia:1.10.14-bookworm@sha256:40a62c74bc6500c0bb9e93a5dcbfbedeae89ede3d74a9d7bec72b2964e6bce0e
+FROM ${JULIA_IMAGE}
+
+USER 0:0
+RUN groupadd --gid 65532 brewlet \
+    && useradd --uid 65532 --gid 65532 --home-dir /home/brewlet --create-home --shell /usr/sbin/nologin brewlet \
+    && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
+    && if command -v getcap >/dev/null 2>&1; then \
+         getcap -r / > /tmp/brewlet-capabilities; \
+         while read -r file capabilities; do setcap -r "$file"; done < /tmp/brewlet-capabilities; \
+         rm /tmp/brewlet-capabilities; \
+       fi
+ENV HOME=/home/brewlet
+USER 65532:65532

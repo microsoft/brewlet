@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "process": {
+    "command": ["/usr/local/julia/bin/julia"],
+    "args": [
+      "--startup-file=no",
+      "--compiled-modules=no",
+      "/app/src/server.jl"
+    ],
+    "workingDir": "/app"
+  }
+}
