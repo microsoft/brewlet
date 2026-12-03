@@ -1018,7 +1018,7 @@ class Lifecycle:
                                          "cpu_period": 100000, "cpu_quota": 50000},
                             "security_context": {
                       "run_as_user": {"value": 65532}, "run_as_group": {"value": 65532},
-                      "no_new_privs": True, "capabilities": {"drop_capabilities": ["ALL"]}}}}
+                      "readonly_rootfs": True, "no_new_privs": True, "capabilities": {"drop_capabilities": ["ALL"]}}}}
         sandbox_path = self.cri_file("sandbox.json", sandbox)
         config_path = self.cri_file("container.json", config)
         self.guard()

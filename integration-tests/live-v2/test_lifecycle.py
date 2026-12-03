@@ -85,6 +85,7 @@ class WorkerRestartTests(unittest.TestCase):
             "runtime-image.brewlet.sh/" + container["metadata"]["name"]])
         self.assertEqual(l.pin(identity()), json.loads(
             sandbox["annotations"]["runtime-generation.brewlet.sh/" + RUNTIME]))
+        self.assertTrue(container["linux"]["security_context"]["readonly_rootfs"])
         self.assertEqual(container["image"],
                          {"image": "sha256:" + CONTAINER, "user_specified_image": "fixture@sha256:" + CONTAINER})
 
