@@ -182,6 +182,7 @@ func (i *ContainerdInstaller) Stage(ctx context.Context, r *api.RuntimeImage, ba
 	if err := mount.All(mounts, source); err != nil {
 		return stage, m, err
 	}
+	phases.mark("snapshot")
 	copyErr := copyRoot(ctx, source, root)
 	phases.mark("copy")
 	if err := i.fence(ctx); err != nil {
