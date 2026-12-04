@@ -4,10 +4,10 @@
 [![Go version](https://img.shields.io/github/go-mod/go-version/microsoft/brewlet)](go.mod)
 [![License](https://img.shields.io/github/license/microsoft/brewlet)](LICENSE.txt)
 
-**Run applications from OCI artifacts using runtimes managed once on a
+**Run applications from OCI artifacts using golden images runtimes managed once on a
 Kubernetes node pool.**
 
-Brewlet moves language runtimes into infrastructure, alongside the operating
+Brewlet moves golden images runtimes into infrastructure, alongside the operating
 system and Kubernetes. Developers publish application code, dependencies and
 explicit launch metadata as standard OCI artifacts. Platform teams approve
 digest-pinned runtime images and control which node pools provide them.
@@ -17,11 +17,10 @@ it through the Brewlet runtime shim.
 This separates application delivery from runtime maintenance. Platform teams can
 rotate approved runtimes without rebuilding application artifacts, while
 developers retain explicit control over their application's command and
-dependencies. Java, Python, Node.js and .NET use the same language-neutral
-contract; Java project intelligence belongs only to the optional Maven producer.
+dependencies.
 
 This repository contains the complete Brewlet implementation: the CLI and
-runtime, Kubernetes platform, node provisioner, Maven plugin, specifications,
+runtime, Kubernetes platform, node provisioner, specifications,
 integration tests, website, and user-facing documentation.
 
 ## Project status
@@ -95,7 +94,7 @@ distinct from real-node evidence. See the
    roots, advertises capabilities, and removes the startup fence only when the
    node is ready. OnDemand policy can defer fetching a root until first use.
 3. The developer packages application files confined to `/app`,
-   with an explicit, language-neutral `launch.json`, and publishes the artifact.
+   with an explicit `launch.json`, and publishes the artifact.
 4. An ordinary Kubernetes workload selects the Pod-wide
    `runtimeClassName: brewlet` and explicitly selects a runtime for each managed
    container with the Pod annotation
@@ -118,12 +117,12 @@ application process, including its interpreter or VM. See the
 | Core runtime | [`cmd/`](cmd/), [`pkg/`](pkg/), [`shim/`](shim/) | Provides the Brewlet CLI, artifact tooling, shared runtime packages, and containerd Runtime v2 shim. |
 | Node provisioner | [`provisioner/`](provisioner/) | Installs, rotates and safely removes approved runtime roots, the shim and owned containerd configuration on Linux nodes. |
 | Kubernetes platform | [`kubernetes/`](kubernetes/) | Provides the operator, admission webhook, `RuntimeImage` and `NodeProfile` APIs, manifests, RBAC, and Helm chart. |
-| Maven plugin | [`maven-plugin/`](maven-plugin/) | Packages Java applications through the language-neutral CLI; it does not deploy workloads. |
 | Specifications | [`specs/`](specs/) | Defines the authoritative architecture, artifact formats, runtime contracts, APIs, and compatibility rules. |
 | Integration tests | [`integration-tests/`](integration-tests/) | Exercises application producers, runtime execution, Kubernetes placement, provisioning, rotation and cleanup. |
 | Acceptance | [`acceptance/`](acceptance/) | Tracks requirements, scoped evidence, and strict promotion qualification. |
 | Website | [`site/`](site/) | Contains the static landing page, branding assets, and searchable MkDocs documentation preview. |
 | User documentation | [`docs/`](docs/) | Contains installation, configuration, operations, workload deployment, and troubleshooting guidance. |
+| Maven plugin | [`maven-plugin/`](maven-plugin/) | Packages and publishes Java applications through the Brewlet CLI; it does not deploy workloads to Kubernetes. |
 
 ## Quick start
 
