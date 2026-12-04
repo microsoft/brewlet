@@ -1277,8 +1277,25 @@ class ControlEdges:
                           ["ROT-05", "ROT-09"])
         finally:
             self.conditional_node_update({"spec": {"unschedulable": False}})
-        self.h.wait("excluded node returns to latest validated target",
-                    lambda: self.h.advertised(rid, "ready", self.image(rid)["status"]["generation"]))
+        try:
+            self.h.wait("excluded node returns to latest validated target",
+                        lambda: self.h.advertised(rid, "ready", self.image(rid)["status"]["generation"]))
+        except RuntimeError as error:
+            try:
+                self.capture_provisioning_diagnostics()
+                self.capture_provisioner_errors()
+                self.capture_operator_errors(rid)
+            except Exception as diagnostic_error:
+                self.h.result["controlAcceptance"]["diagnosticFailure"] = str(diagnostic_error)
+            image = self.image(rid)
+            acceptance = self.h.result["controlAcceptance"]
+            raise Failure(str(error) + "; diagnostics: " + json.dumps({
+                "runtime": {key: copy.deepcopy(image.get("status", {}).get(key)) for key in (
+                    "generation", "digest", "rotation", "conditions")},
+                **{key: acceptance.get(key) for key in (
+                    "provisioningDiagnostics", "provisionerErrors", "operatorErrors",
+                    "diagnosticFailure")},
+            }, sort_keys=True, default=str)) from error
         recovered = self.wait_ready("bound-excluded")
         self.h.wait("deferred rollout eventually observed complete without repatching", lambda:
                     (restart_record(self.image(rid), self.get_workload("bound-excluded")) or {})
