@@ -28,13 +28,20 @@ func TestRuntimeCopySynchronizesFilesWithBoundedConcurrency(t *testing.T) {
 	}
 	const count = copyParallelism * 3
 	mtime := time.Unix(1000, 0)
+	canChown := true
 	for i := range count {
 		name := filepath.Join(source, fmt.Sprintf("file-%02d", i))
 		if err := os.WriteFile(name, []byte("runtime bytes"), 0640); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chown(name, 1000, 1000); err != nil {
-			t.Fatal(err)
+		if canChown {
+			if err := os.Chown(name, 1000, 1000); err != nil {
+				if i != 0 || !errors.Is(err, syscall.EPERM) {
+					t.Fatal(err)
+				}
+				canChown = false
+				t.Log("CAP_CHOWN unavailable; checking the existing source ownership")
+			}
 		}
 		if err := os.Chtimes(name, mtime, mtime); err != nil {
 			t.Fatal(err)
@@ -103,9 +110,15 @@ func TestRuntimeCopySynchronizesFilesWithBoundedConcurrency(t *testing.T) {
 		if err != nil || info.Mode().Perm() != 0640 || !info.ModTime().Equal(mtime) {
 			t.Fatalf("copied metadata for %s: %v, %v", name, info, err)
 		}
-		owner, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || owner.Uid != 1000 || owner.Gid != 1000 {
-			t.Fatalf("copied ownership for %s: %v", name, info.Sys())
+		sourceInfo, err := os.Stat(filepath.Join(source, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sourceOwner, sourceOK := sourceInfo.Sys().(*syscall.Stat_t)
+		owner, destinationOK := info.Sys().(*syscall.Stat_t)
+		if !sourceOK || !destinationOK || owner.Uid != sourceOwner.Uid || owner.Gid != sourceOwner.Gid ||
+			(canChown && (sourceOwner.Uid != 1000 || sourceOwner.Gid != 1000)) {
+			t.Fatalf("copied ownership for %s: source=%v destination=%v", name, sourceInfo.Sys(), info.Sys())
 		}
 	}
 }
