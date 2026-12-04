@@ -6,14 +6,17 @@
   [scoped qualification records](../acceptance/RESULTS.md).
 - **Release identity:** [`release.json`](../release.json).
 
-Brewlet defines a language-agnostic core contract. Developers publish
-**application artifacts** (code and any libraries or other dependencies as
-ordinary application files) to an OCI registry. Platform teams approve
-**runtime images** — digest-pinned "golden" base images such as a JRE, a Python
-interpreter, a Node.js runtime, a .NET runtime, a native WebAssembly host such as
-Wasmtime or Spin, or a distroless base for static binaries — in the
-Brewlet inventory. Each managed container in a Pod selects its runtime image
-**by ID only**, never by digest, through a Pod annotation named for that
+Brewlet manages golden image runtimes for workloads published as OCI
+artifacts. Developers publish **application artifacts** (code and any libraries
+or other dependencies as ordinary application files) to an OCI registry.
+Platform teams approve **runtime images** in the Brewlet inventory: digest-pinned
+"golden" images that supply everything a workload needs to execute other than
+its own application files. A runtime is commonly a language runtime such as a
+JRE, a Python interpreter, a Node.js runtime or a .NET runtime, but the contract
+is not limited to languages; an application server, a native WebAssembly host
+such as Wasmtime or Spin, a set of shared native libraries, or a distroless base
+for static binaries are equally valid runtimes. Each managed container in a Pod
+selects its runtime image **by ID only**, never by digest, through a Pod annotation named for that
 container. `runtimeClassName: brewlet` is Pod-wide; containers without a
 selection retain ordinary OCI behavior. The node-resident shim composes each
 selected container's approved runtime with its application at launch time.
@@ -30,15 +33,17 @@ The key words MUST, MUST NOT, SHOULD, and MAY describe the 1.0.0 contract.
 
 ## Contents
 
-- [Part I — Language-agnostic runtime images](#part-i--language-agnostic-runtime-images) (§1–§15)
+- [Part I — Golden image runtimes for OCI workloads](#part-i--golden-image-runtimes-for-oci-workloads) (§1–§15)
 - [Appendix A: Admission and execution diagrams](#appendix-a-admission-and-execution-diagrams)
 
-# Part I — Language-agnostic runtime images
+# Part I — Golden image runtimes for OCI workloads
 
 ## 1. Summary
 
 Brewlet composes an application artifact with its approved runtime image at
-launch time:
+launch time. Brewlet treats "runtime" generically: whatever the golden image
+supplies (an interpreter, VM, engine, application server, shared libraries or
+userland), the core never inspects or interprets it.
 
 - A runtime image supplies the complete root filesystem and is copied
   read-only onto the node after platform approval.
@@ -73,9 +78,9 @@ launch time:
   application bytes helps teams using Python, Node.js, .NET, Java, WebAssembly guests
   hosted by native engines, Ruby, and even static Go binaries that still need
   CA bundles, tzdata, and a hardened userland.
-- **One core serves every ecosystem.** A generic runtime-image inventory and
-  argv-based launch configuration apply across languages without per-language
-  matching or flag parsing.
+- **One core serves every runtime.** A generic runtime-image inventory and
+  argv-based launch configuration apply to any runtime, language-based or not,
+  without per-language or per-runtime matching or flag parsing.
 - **Runtime patching without application rebuilds.** Because pods name an ID
   rather than a digest, a platform team rotates the digest behind
   `python-3.12` without touching application repositories or manifests. New
@@ -138,7 +143,8 @@ launch time:
 
 | Term | Meaning |
 |---|---|
-| **Runtime image** | An administrator-approved OCI image (or image index) that supplies the complete userland and language runtime a workload executes on. Also called a *golden image*. |
+| **Runtime** | Everything a workload needs to execute other than its own application files: for example a language runtime, VM, WebAssembly engine, application server, shared native libraries or a minimal userland for static binaries. Brewlet treats it opaquely. |
+| **Runtime image** | An administrator-approved OCI image (or image index) that supplies the complete userland and runtime a workload executes on. Also called a *golden image*. |
 | **Runtime image ID** | The stable name of a runtime image in the inventory, for example `java-21` or `python-3.12`. Never contains a digest or tag. |
 | **Generation** | One digest bound to an ID within a `RuntimeImage` resource UID (the inventory epoch). Rotating the digest creates a new generation within that epoch. |
 | **On-demand install** | Installing a runtime image ID on a node only when a container on that node first needs it (§7.5). |

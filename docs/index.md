@@ -1,7 +1,10 @@
 # Ship the app. Not the runtime.
 
-Brewlet brings language runtimes back to the infrastructure level, like the
-OS or Kubernetes. The application remains the workload; its runtime is supplied
+Brewlet manages golden image runtimes for workloads published as OCI artifacts,
+bringing those runtimes back to the infrastructure level, like the OS or
+Kubernetes. A runtime is most often a language runtime, but it can be anything
+the application needs and does not carry itself, such as an application server,
+a WebAssembly engine, shared native libraries or a hardened userland. The application remains the workload; its runtime is supplied
 by infrastructure instead of being bundled into every application image.
 
 Publish code, libraries, other application files and an explicit launch
@@ -25,7 +28,7 @@ generic execution contract, not an exhaustive built-in runtime catalog.
 Read
 [when to use Brewlet](choosing-brewlet.md) before selecting it for a workload.
 
-## One mechanism, multiple ecosystems
+## One mechanism, any runtime
 
 Java, Python, Node.js, .NET, PHP and WebAssembly use the same generic artifact,
 inventory, provisioning and execution path. Core does not detect languages, infer

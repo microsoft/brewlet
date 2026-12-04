@@ -4,10 +4,10 @@
 [![Go version](https://img.shields.io/github/go-mod/go-version/microsoft/brewlet)](go.mod)
 [![License](https://img.shields.io/github/license/microsoft/brewlet)](LICENSE.txt)
 
-**Run applications from OCI artifacts using golden images runtimes managed once on a
+**Run applications from OCI artifacts using golden image runtimes managed once on a
 Kubernetes node pool.**
 
-Brewlet moves golden images runtimes into infrastructure, alongside the operating
+Brewlet moves golden image runtimes into infrastructure, alongside the operating
 system and Kubernetes. Developers publish application code, dependencies and
 explicit launch metadata as standard OCI artifacts. Platform teams approve
 digest-pinned runtime images and control which node pools provide them.
