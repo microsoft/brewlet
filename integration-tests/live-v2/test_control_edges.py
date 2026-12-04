@@ -342,6 +342,163 @@ class IsolationTests(unittest.TestCase):
 
 
 class ControllerReadinessTests(unittest.TestCase):
+    def rotation_fixture(self):
+        target = image()
+        target["status"]["rotation"] = {
+            "generation": 2, "digest": target["status"]["digest"],
+            "participants": [{"uid": "real-host-uid", "observedGeneration": 2}]}
+        target["status"]["conditions"] = [{
+            "type": "RotationComplete", "status": "True", "observedGeneration": 2}]
+        node = {
+            "metadata": {
+                "uid": "real-host-uid",
+                "labels": {"brewlet.sh/owner-uid": "profile-uid",
+                           "brewlet.sh/owner-node-uid": "real-host-uid",
+                           "brewlet.sh/runtime": "ready", "brewlet.sh/runtime." + RID: "ready",
+                           "brewlet.test/pool": RUN, "kubernetes.io/arch": "amd64"},
+                "annotations": {"brewlet.sh/runtime-images": json.dumps({RID: {
+                    "state": "ready", "installed": True, "inventoryUID": EPOCH,
+                    "generation": 2, "digest": target["status"]["digest"]}})}},
+            "spec": {}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
+        return node, target
+
+    def test_completed_rotation_requires_matching_schedulable_current_participant(self):
+        node, target = self.rotation_fixture()
+
+        def capacity(n, i):
+            return ce.rotation_capacity(n, [i], "real-host-uid", "profile-uid", "amd64", RUN)
+
+        self.assertTrue(capacity(node, target))
+        stale = copy.deepcopy(node)
+        inventory = json.loads(stale["metadata"]["annotations"]["brewlet.sh/runtime-images"])
+        inventory[RID]["generation"] = 1
+        stale["metadata"]["annotations"]["brewlet.sh/runtime-images"] = json.dumps(inventory)
+        self.assertFalse(capacity(stale, target))
+        stale = copy.deepcopy(node)
+        inventory = json.loads(stale["metadata"]["annotations"]["brewlet.sh/runtime-images"])
+        inventory[RID]["digest"] = "sha256:" + "e" * 64
+        stale["metadata"]["annotations"]["brewlet.sh/runtime-images"] = json.dumps(inventory)
+        self.assertFalse(capacity(stale, target))
+        cordoned = copy.deepcopy(node)
+        cordoned["spec"]["unschedulable"] = True
+        self.assertFalse(capacity(cordoned, target))
+        tainted = copy.deepcopy(node)
+        tainted["spec"]["taints"] = [{"key": "other", "effect": "NoSchedule"}]
+        self.assertFalse(capacity(tainted, target))
+        foreign = copy.deepcopy(node)
+        foreign["metadata"]["labels"]["brewlet.sh/owner-uid"] = "other-profile"
+        self.assertFalse(capacity(foreign, target))
+        excluded = copy.deepcopy(target)
+        excluded["status"]["rotation"]["participants"] = []
+        excluded["status"]["rotation"]["excludedNodes"] = [
+            {"uid": "real-host-uid", "reason": "RotationStalled"}]
+        self.assertFalse(capacity(node, excluded))
+        stale_condition = copy.deepcopy(target)
+        stale_condition["status"]["conditions"][0]["observedGeneration"] = 1
+        self.assertFalse(capacity(node, stale_condition))
+
+    def test_rotation_capacity_requires_all_requested_targets(self):
+        node, first = self.rotation_fixture()
+        second = copy.deepcopy(first)
+        second["metadata"].update(name=RID + "-b", uid="second-epoch")
+        second_id = second["metadata"]["name"]
+        node["metadata"]["labels"]["brewlet.sh/runtime." + second_id] = "ready"
+        inventory = json.loads(node["metadata"]["annotations"]["brewlet.sh/runtime-images"])
+        inventory[second_id] = dict(inventory[RID], inventoryUID="second-epoch")
+        node["metadata"]["annotations"]["brewlet.sh/runtime-images"] = json.dumps(inventory)
+        self.assertTrue(ce.rotation_capacity(
+            node, [first, second], "real-host-uid", "profile-uid", "amd64", RUN))
+        second["status"]["rotation"]["participants"] = []
+        self.assertFalse(ce.rotation_capacity(
+            node, [first, second], "real-host-uid", "profile-uid", "amd64", RUN))
+
+    def test_rotation_capacity_waits_for_excluded_node_to_recover(self):
+        h = fake_harness()
+        h.profile, h.arch, h.timeout = "profile", "amd64", 600
+        h.owned[("nodeprofile", "", h.profile)] = "profile-uid"
+        ready_node, ready_image = self.rotation_fixture()
+        excluded_node = copy.deepcopy(ready_node)
+        excluded_node["metadata"]["labels"].pop("brewlet.sh/runtime." + RID)
+        excluded_image = copy.deepcopy(ready_image)
+        excluded_image["status"]["rotation"]["participants"] = []
+        excluded_image["status"]["rotation"]["excludedNodes"] = [
+            {"uid": h.node_uid, "reason": "RotationStalled"}]
+        h.node_snapshot = Mock(side_effect=[excluded_node, ready_node])
+        control = ce.ControlEdges(h)
+        control.image = Mock(side_effect=[excluded_image, excluded_image, ready_image])
+
+        def wait(_description, predicate, *, timeout):
+            self.assertEqual(timeout, 1800)
+            self.assertFalse(predicate())
+            self.assertTrue(predicate())
+            return True
+
+        h.wait = wait
+        control.wait_rotation_capacity([RID])
+        self.assertEqual(h.node_snapshot.call_count, 2)
+
+    def test_rotation_capacity_rejects_a_changed_target(self):
+        h = fake_harness()
+        h.profile, h.arch, h.timeout = "profile", "amd64", 600
+        h.owned[("nodeprofile", "", h.profile)] = "profile-uid"
+        _, target = self.rotation_fixture()
+        newer = copy.deepcopy(target)
+        newer["status"]["generation"] = 3
+        control = ce.ControlEdges(h)
+        control.image = Mock(side_effect=[target, newer])
+        h.wait = lambda _description, predicate, *, timeout: predicate()
+        h.delivery = SimpleNamespace(password="fixture-password")
+        control.capture_provisioning_diagnostics = Mock()
+        control.capture_provisioner_errors = Mock()
+        control.capture_operator_errors = Mock()
+        with self.assertRaisesRegex(ce.Failure, "approved rotation target changed"):
+            control.wait_rotation_capacity([RID])
+
+    def test_rotation_capacity_timeout_reports_exclusion_and_caps_wait(self):
+        h = fake_harness()
+        h.profile, h.arch, h.timeout = "profile", "amd64", 1800
+        h.owned[("nodeprofile", "", h.profile)] = "profile-uid"
+        h.delivery = SimpleNamespace(password="fixture-password")
+        node, target = self.rotation_fixture()
+        target["status"]["rotation"]["participants"] = []
+        target["status"]["rotation"]["excludedNodes"] = [
+            {"uid": h.node_uid, "reason": "RotationStalled"}]
+        h.node_snapshot = Mock(return_value=node)
+        control = ce.ControlEdges(h)
+        control.image = Mock(return_value=target)
+        control.capture_provisioning_diagnostics = Mock()
+        control.capture_provisioner_errors = Mock()
+        control.capture_operator_errors = Mock()
+
+        def wait(_description, predicate, *, timeout):
+            self.assertEqual(timeout, 1800)
+            self.assertFalse(predicate())
+            raise ce.Failure("capacity timeout")
+
+        h.wait = wait
+        with self.assertRaisesRegex(ce.Failure, "capacity timeout.*RotationStalled"):
+            control.wait_rotation_capacity([RID])
+        control.capture_provisioning_diagnostics.assert_called_once()
+        control.capture_provisioner_errors.assert_called_once()
+        control.capture_operator_errors.assert_called_once_with(RID)
+
+    def test_strategy_matrix_does_not_enable_restarts_without_rotation_capacity(self):
+        h = fake_harness()
+        control = ce.ControlEdges(h)
+        control.create_inventory = Mock(return_value="previous-epoch")
+        control.workload = Mock(return_value=workload())
+        control.apply_workload = Mock()
+        control.wait_ready = Mock(return_value=[pod("old")])
+        control.patch_workload = Mock()
+        control.rotate = Mock()
+        control.wait_rotation_capacity = Mock(side_effect=ce.Failure("node remains excluded"))
+        control.complete_rotation = Mock()
+        control.enable = Mock()
+        with self.assertRaisesRegex(ce.Failure, "node remains excluded"):
+            control.strategy_matrix()
+        control.enable.assert_not_called()
+        control.complete_rotation.assert_not_called()
+
     def test_companion_rotation_initializes_diagnostics_without_claiming_control_suite(self):
         h = fake_harness()
         h.result = {"gaps": ["focused companion only"]}
@@ -549,6 +706,7 @@ class ControllerReadinessTests(unittest.TestCase):
         control.wait_ready = Mock(return_value=[old])
         control.patch_workload = Mock()
         control.rotate = Mock()
+        control.wait_rotation_capacity = Mock()
         control.complete_rotation = Mock()
         control.get_workload = Mock(return_value=obj)
         control.pods = Mock(return_value=[old])
@@ -903,6 +1061,7 @@ class PacingTests(unittest.TestCase):
         control.wait_ready = lambda name: calls.append("ready " + name)
         control.restore_release = lambda: calls.append("disable")
         control.rotate = lambda rid, _: calls.append("rotate " + rid)
+        control.wait_rotation_capacity = lambda ids: calls.append("rotated capacity " + ",".join(ids))
         control.complete_rotation = lambda rid: calls.append("installed " + rid)
         control.enable = lambda **kwargs: calls.append("enable " + str(kwargs["workload_deadline"]))
 
@@ -920,7 +1079,8 @@ class PacingTests(unittest.TestCase):
         self.assertEqual(calls, [
             "disable", "capacity first", "apply pace-0", "ready pace-0",
             "capacity second", "apply pace-1", "ready pace-1",
-            "rotate first", "rotate second", "installed first", "installed second",
+            "rotate first", "rotate second", "rotated capacity first,second",
+            "installed first", "installed second",
             "enable 60", "sample"])
 
 

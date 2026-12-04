@@ -36,7 +36,7 @@ func TestRuntimeCopyPreservesDirectorySGIDStickyAndMtime(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(source, "var/local"), mtime, mtime); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyRoot(context.Background(), source, destination); err != nil {
+	if _, err := copyRoot(context.Background(), source, destination); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"var/local", "tmp"} {

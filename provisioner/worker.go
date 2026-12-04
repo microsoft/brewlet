@@ -476,12 +476,18 @@ func (w *Worker) Reconcile(ctx context.Context) error {
 					}
 					return nil
 				}
+				publishStart := time.Now()
+				log.Printf("runtime-install-stage-publish-start id=%s generation=%d", r.Name, r.Status.Generation)
 				if err := w.Store.Publish(ctx, stage, m, fence); err != nil {
+					log.Printf("runtime-install-stage-publish-failed id=%s generation=%d duration=%s: %v",
+						r.Name, r.Status.Generation, time.Since(publishStart).Round(time.Millisecond), err)
 					if entry.Install == "OnDemand" {
 						w.Metrics.install(entry.ID, "failed", installStart)
 					}
 					return err
 				}
+				log.Printf("runtime-install-stage-publish-complete id=%s generation=%d duration=%s",
+					r.Name, r.Status.Generation, time.Since(publishStart).Round(time.Millisecond))
 				if m.ExecutionConfigKnown {
 					executionMetadata = m
 					executionMetadataKnown = true

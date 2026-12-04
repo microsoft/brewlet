@@ -79,6 +79,46 @@ def pin_for(image):
     return dict(rollout_for(image), digest=image["status"]["digest"])
 
 
+def rotation_capacity(node, images, node_uid, profile_uid, arch, run_id):
+    metadata = node["metadata"]
+    labels = metadata.get("labels", {})
+    spec = node.get("spec", {})
+    if (metadata.get("uid") != node_uid or metadata.get("deletionTimestamp")
+            or spec.get("unschedulable")
+            or any(t.get("effect") in ("NoSchedule", "NoExecute") for t in spec.get("taints", []))
+            or labels.get("brewlet.sh/owner-uid") != profile_uid
+            or labels.get("brewlet.sh/owner-node-uid") != node_uid
+            or labels.get("brewlet.sh/runtime") != "ready"
+            or labels.get("brewlet.test/pool") != run_id
+            or labels.get("kubernetes.io/arch") != arch
+            or not any(c.get("type") == "Ready" and c.get("status") == "True"
+                       for c in node.get("status", {}).get("conditions", []))):
+        return False
+    inventory = json.loads(metadata.get("annotations", {}).get("brewlet.sh/runtime-images", "{}"))
+    for image in images:
+        target = pin_for(image)
+        status = image["status"]
+        rotation = status.get("rotation", {})
+        local = inventory.get(target["id"], {})
+        if (labels.get("brewlet.sh/runtime." + target["id"]) != "ready"
+                or local.get("state") != "ready" or local.get("installed") is not True
+                or local.get("inventoryUID") != target["inventoryUID"]
+                or local.get("generation") != target["generation"]
+                or local.get("digest") != target["digest"]
+                or rotation.get("generation") != target["generation"]
+                or rotation.get("digest") != target["digest"]
+                or not any(row.get("uid") == node_uid
+                           and row.get("observedGeneration") == target["generation"]
+                           for row in rotation.get("participants", []))
+                or any(row.get("uid") == node_uid for row in rotation.get("excludedNodes", []))
+                or not status.get("rotationCompletedAt")
+                or not any(c.get("type") == "RotationComplete" and c.get("status") == "True"
+                           and c.get("observedGeneration") == image["metadata"]["generation"]
+                           for c in status.get("conditions", []))):
+            return False
+    return True
+
+
 def template_rollout(obj):
     annotations = obj["spec"]["template"].get("metadata", {}).get("annotations", {})
     runtime_id = annotations.get(RUNTIME + "app")
@@ -661,16 +701,20 @@ class ControlEdges:
                       self.h.owned[("runtimeimage", "", runtime_id)])
         return image
 
+    def record_rotation_diagnostics(self, runtime_id, image):
+        status = image.get("status", {})
+        self.h.result["controlAcceptance"].setdefault("rotationDiagnostics", {})[runtime_id] = {
+            "inventoryUID": image["metadata"]["uid"],
+            "objectGeneration": image["metadata"].get("generation"),
+            "status": {key: copy.deepcopy(status[key]) for key in (
+                "generation", "digest", "rotation", "rotationCompletedAt", "conditions")
+                if key in status}}
+
     def complete_rotation(self, runtime_id):
         def observed():
             image = self.image(runtime_id)
             status = image.get("status", {})
-            self.h.result["controlAcceptance"].setdefault("rotationDiagnostics", {})[runtime_id] = {
-                "inventoryUID": image["metadata"]["uid"],
-                "objectGeneration": image["metadata"].get("generation"),
-                "status": {key: copy.deepcopy(status[key]) for key in (
-                    "generation", "digest", "rotation", "rotationCompletedAt", "conditions")
-                    if key in status}}
+            self.record_rotation_diagnostics(runtime_id, image)
             return image if (status.get("rotationCompletedAt")
                              and status.get("rotation", {}).get("generation") == status.get("generation")
                              and any(c["type"] == "RotationComplete" and c["status"] == "True"
@@ -691,6 +735,44 @@ class ControlEdges:
                     "operatorErrors", "diagnosticFailure")},
                 sort_keys=True, default=str)) from error
 
+    def wait_rotation_capacity(self, runtime_ids):
+        targets = {rid: pin_for(self.image(rid)) for rid in runtime_ids}
+        profile_uid = self.h.owned[("nodeprofile", "", self.h.profile)]
+
+        def observed():
+            images = [self.image(rid) for rid in runtime_ids]
+            for rid, image in zip(runtime_ids, images):
+                self.record_rotation_diagnostics(rid, image)
+            require(all(pin_for(image) == targets[image["metadata"]["name"]] for image in images),
+                    "approved rotation target changed while awaiting capacity")
+            return rotation_capacity(self.h.node_snapshot(), images, self.h.node_uid,
+                                     profile_uid, self.h.arch, self.h.run_id)
+
+        try:
+            # A completed rotation can exclude a stalled node. Give real
+            # provisioning time to recover before testing successful rollouts.
+            self.h.wait("owned node ready for completed rotations", observed,
+                        timeout=min(3 * self.h.timeout, 1800))
+        except RuntimeError as error:
+            from delivery import redact
+            acceptance = self.h.result["controlAcceptance"]
+            failures = []
+            for name, capture in (("provisioningDiagnostics", self.capture_provisioning_diagnostics),
+                                  ("provisionerErrors", self.capture_provisioner_errors),
+                                  ("operatorErrors", lambda: self.capture_operator_errors(runtime_ids[0]))):
+                try:
+                    capture()
+                except Exception as diagnostic_error:
+                    acceptance.pop(name, None)
+                    failures.append({"source": name, "error": redact(
+                        str(diagnostic_error), self.h.delivery.password)[:600]})
+            raise Failure(str(error) + "; diagnostics: " + json.dumps(
+                {"targets": targets, "rotationDiagnostics": acceptance.get("rotationDiagnostics"),
+                 "provisioningDiagnostics": acceptance.get("provisioningDiagnostics"),
+                 "provisionerErrors": acceptance.get("provisionerErrors"),
+                 "operatorErrors": acceptance.get("operatorErrors"),
+                 "diagnosticFailures": failures}, sort_keys=True, default=str)) from error
+
     def capture_provisioning_diagnostics(self):
         node = self.h.node_snapshot()
         profile = self.h.get("nodeprofile", self.h.profile)
@@ -701,6 +783,17 @@ class ControlEdges:
             "nodeUID": metadata["uid"],
             "ownerUID": metadata.get("labels", {}).get("brewlet.sh/owner-uid"),
             "ownerNodeUID": metadata.get("labels", {}).get("brewlet.sh/owner-node-uid"),
+            "pool": metadata.get("labels", {}).get("brewlet.test/pool"),
+            "architecture": metadata.get("labels", {}).get("kubernetes.io/arch"),
+            "runtimeLabel": metadata.get("labels", {}).get("brewlet.sh/runtime"),
+            "runtimeLabels": {rid: metadata.get("labels", {}).get("brewlet.sh/runtime." + rid)
+                              for rid in self.ids},
+            "unschedulable": node.get("spec", {}).get("unschedulable", False),
+            "schedulingTaints": [{key: t.get(key) for key in ("key", "effect")}
+                                 for t in node.get("spec", {}).get("taints", [])
+                                 if t.get("effect") in ("NoSchedule", "NoExecute")],
+            "ready": any(c.get("type") == "Ready" and c.get("status") == "True"
+                         for c in node.get("status", {}).get("conditions", [])),
             "startupFences": [copy.deepcopy(t) for t in node.get("spec", {}).get("taints", [])
                               if t["key"] == FENCE],
             "runtimeInventory": {rid: copy.deepcopy(inventory.get(rid)) for rid in self.ids},
@@ -1058,6 +1151,7 @@ class ControlEdges:
                 ROLLOUT + old_rollout["id"]: json.dumps(old_rollout)}}}}})
         self.rotate(a, "after")
         self.rotate(b, "after")
+        self.wait_rotation_capacity(self.ids)
         self.complete_rotation(a)
         self.complete_rotation(b)
         # Disabled operator must not patch or replace old pods despite object opt-in.
@@ -1231,6 +1325,7 @@ class ControlEdges:
             self.wait_ready(name)
         for rid in self.ids:
             self.rotate(rid, "after")
+        self.wait_rotation_capacity(self.ids)
         for rid in self.ids:
             self.complete_rotation(rid)
         self.enable(workload_deadline=deadline)

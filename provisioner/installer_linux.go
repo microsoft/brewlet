@@ -183,8 +183,11 @@ func (i *ContainerdInstaller) Stage(ctx context.Context, r *api.RuntimeImage, ba
 		return stage, m, err
 	}
 	phases.mark("snapshot")
-	copyErr := copyRoot(ctx, source, root)
+	stats, copyErr := copyRoot(ctx, source, root)
 	phases.mark("copy")
+	log.Printf("runtime-install-stage-copy id=%s generation=%d files=%d bytes=%d readWrite=%s fileSync=%s",
+		r.Name, r.Status.Generation, stats.files, stats.bytes,
+		stats.readWrite.Round(time.Millisecond), stats.fileSync.Round(time.Millisecond))
 	if err := i.fence(ctx); err != nil {
 		return stage, m, err
 	}
@@ -238,12 +241,20 @@ func (i *ContainerdInstaller) removeStagingSnapshot(ctx context.Context, snapsho
 	}
 }
 
-func copyRoot(ctx context.Context, source, destination string) error {
+type copyStats struct {
+	files     int
+	bytes     int64
+	readWrite time.Duration
+	fileSync  time.Duration
+}
+
+func copyRoot(ctx context.Context, source, destination string) (copyStats, error) {
 	type directory struct {
 		path string
 		info os.FileInfo
 	}
 	var directories []directory
+	var stats copyStats
 	err := filepath.WalkDir(source, func(name string, e os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -299,10 +310,16 @@ func copyRoot(ctx context.Context, source, destination string) error {
 				in.Close()
 				return err
 			}
-			_, err = io.Copy(out, contextReader{ctx: ctx, Reader: in})
+			started := time.Now()
+			copied, err := io.Copy(out, contextReader{ctx: ctx, Reader: in})
+			stats.files++
+			stats.bytes += copied
+			stats.readWrite += time.Since(started)
 			in.Close()
 			if err == nil {
+				started = time.Now()
 				err = out.Sync()
+				stats.fileSync += time.Since(started)
 			}
 
 			closeErr := out.Close()
@@ -328,23 +345,23 @@ func copyRoot(ctx context.Context, source, destination string) error {
 		return os.Chtimes(target, st.ModTime(), st.ModTime())
 	})
 	if err != nil {
-		return err
+		return stats, err
 	}
 	for i := len(directories) - 1; i >= 0; i-- {
 		d := directories[i]
 		stat, ok := d.info.Sys().(*syscall.Stat_t)
 		if !ok {
-			return fmt.Errorf("runtime directory ownership unavailable")
+			return stats, fmt.Errorf("runtime directory ownership unavailable")
 		}
 		if err := os.Chown(d.path, int(stat.Uid), int(stat.Gid)); err != nil {
-			return err
+			return stats, err
 		}
 		if err := os.Chmod(d.path, d.info.Mode()&(os.ModePerm|os.ModeSetuid|os.ModeSetgid|os.ModeSticky)); err != nil {
-			return err
+			return stats, err
 		}
 		if err := os.Chtimes(d.path, d.info.ModTime(), d.info.ModTime()); err != nil {
-			return err
+			return stats, err
 		}
 	}
-	return nil
+	return stats, nil
 }
