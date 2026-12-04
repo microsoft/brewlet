@@ -1715,11 +1715,15 @@ def before_cleanup(h):
     h.apply({"apiVersion": "v1", "kind": "Service",
              "metadata": {"name": name, "namespace": h.control_namespace},
              "spec": {"selector": {CASE: name}, "ports": [{"port": 443, "targetPort": 9443}]}})
+    # Revocation can leave the startup fence in place until production cleanup.
     h.apply({"apiVersion": "apps/v1", "kind": "Deployment",
              "metadata": {"name": name, "namespace": h.control_namespace},
              "spec": {"replicas": 1, "selector": {"matchLabels": {CASE: name}},
                       "template": {"metadata": {"labels": {OWNER: h.run_id, CASE: name}},
-                                   "spec": {"serviceAccountName": name, "containers": [{
+                                   "spec": {"serviceAccountName": name,
+                                            "tolerations": [{"key": FENCE, "operator": "Equal",
+                                                             "value": "provisioning", "effect": "NoSchedule"}],
+                                            "containers": [{
                                        "name": "interceptor", "image": tag, "imagePullPolicy": "Never",
                                        "env": [{"name": "CONFIG", "value": "/config/config.json"}],
                                        "readinessProbe": {"httpGet": {"scheme": "HTTPS",

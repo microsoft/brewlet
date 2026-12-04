@@ -1217,6 +1217,30 @@ class ReleaseCASTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_release_interceptor_can_schedule_through_the_startup_fence(self):
+        with tempfile.TemporaryDirectory() as root:
+            h = fake_harness()
+            h.work = Path(root)
+            h.profile = "profile"
+            h.build, h.load_image, h.wait = Mock(), Mock(), Mock()
+            h.kubectl.return_value = SimpleNamespace(returncode=0)
+
+            def write_certificate(command):
+                Path(command[command.index("-keyout") + 1]).write_text("key")
+                Path(command[command.index("-out") + 1]).write_text("certificate")
+
+            h.run.side_effect = write_certificate
+            with patch.object(ce, "_release_config", return_value=self.config):
+                ce.before_cleanup(h)
+            deployment = next(call.args[0] for call in h.apply.call_args_list
+                              if call.args[0]["kind"] == "Deployment")
+            spec = deployment["spec"]["template"]["spec"]
+            self.assertNotEqual(spec.get("runtimeClassName"), "brewlet")
+            self.assertEqual(spec["tolerations"], [{
+                "key": ce.FENCE, "operator": "Equal",
+                "value": "provisioning", "effect": "NoSchedule",
+            }])
+
     def test_real_release_interceptor_mutates_once_then_requires_conflict_and_fresh_rv(self):
         engine = self.engine()
         allowed, _ = engine.decision(self.request, self.config)
