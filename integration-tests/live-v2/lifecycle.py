@@ -36,6 +36,7 @@ from harness import (API, INVENTORY_BYPASS, Failure, OWNER, STORE, require, requ
 
 PREFIXES = ("epoch", "idle", "cold", "recovery")
 IDLE_TTL = 30
+IDLE_ADVERTISEMENT_GRACE = 30
 RETAIN_SECONDS = 12
 CID = re.compile(r"[0-9a-f]{64}")
 UID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,127}")
@@ -887,6 +888,65 @@ class Lifecycle:
     def worker_if_running(self, predecessor=None):
         return self.worker(allow_starting=True, predecessor=predecessor)
 
+    def warm_on_demand(self, rid, eager, profile_generation):
+        require(self.exists(root_path(eager) + "/rootfs")
+                and epoch(self.current(rid)) == epoch(eager),
+                "Eager to OnDemand removed an existing installation")
+        detail = self.h.advertised(rid, "ready", eager["generation"])
+        if (not detail or detail.get("install") != "OnDemand"
+                or detail.get("installed") is not True
+                or detail.get("inventoryUID") != eager["inventoryUID"]
+                or detail.get("digest") != eager["sourceDigest"]):
+            return False
+        auth = self.auth(rid)
+        if (auth.get("profileGeneration") != profile_generation
+                or auth.get("install") != "OnDemand" or auth.get("state") != "ready"
+                or auth.get("revoked") is not False
+                or timestamp(auth.get("expiresAt")) <= datetime.now(timezone.utc)
+                or epoch(auth) != epoch(eager) or auth.get("digest") != eager["sourceDigest"]):
+            return False
+        return detail
+
+    def hold_idle_runtime(self, rid, name, lease):
+        identity = lease["runtime"]
+        end = time.monotonic() + IDLE_TTL + 5
+        withdrawn_at = None
+        withdrawals = 0
+        while time.monotonic() < end or withdrawn_at is not None:
+            require(self.exists(root_path(identity) + "/rootfs"),
+                    "idle TTL removed the root of a genuinely leased runtime")
+            validate_lease(self.h.lease(self.h.get("pod", name, self.h.namespace)),
+                           identity, lease["taskID"])
+            node = self.h.node_snapshot()
+            metadata = node["metadata"]
+            inventory = json.loads(metadata.get("annotations", {}).get(
+                "brewlet.sh/runtime-images", "{}"))
+            require(isinstance(inventory, dict), "node runtime inventory is not an object")
+            detail = inventory.get(rid, {})
+            require(isinstance(detail, dict), "leased runtime inventory is not an object")
+            label = metadata.get("labels", {}).get("brewlet.sh/runtime." + rid)
+            observation = {"label": label, "install": detail.get("install"),
+                           "state": detail.get("state"), "installed": detail.get("installed"),
+                           "inventoryUID": detail.get("inventoryUID"),
+                           "generation": detail.get("generation"), "digest": detail.get("digest")}
+            expected = {"install": "OnDemand", "state": "ready", "installed": True,
+                        "inventoryUID": identity["inventoryUID"],
+                        "generation": identity["generation"], "digest": identity["sourceDigest"]}
+            require(all(observation[key] == value for key, value in expected.items())
+                    and observation["installed"] is True and label in (None, "ready"),
+                    "leased runtime advertisement changed: " + json.dumps(observation, sort_keys=True))
+            if label == "ready":
+                withdrawn_at = None
+            else:
+                # Mutability probing briefly removes the label without changing inventory.
+                if withdrawn_at is None:
+                    withdrawn_at = time.monotonic()
+                    withdrawals += 1
+                require(time.monotonic() - withdrawn_at < IDLE_ADVERTISEMENT_GRACE,
+                        "leased runtime readiness did not recover: " + json.dumps(observation, sort_keys=True))
+            time.sleep(2)
+        return withdrawals
+
     def on_demand(self):
         cold = self.inventory("cold")
         require(not self.exists(f"{STORE}/{cold}/current"), "cold ID was preinstalled")
@@ -913,20 +973,14 @@ class Lifecycle:
         self.edit_profile({cold: None})
         rid = self.inventory("idle", install="Eager")
         eager = self.current(rid)
-        self.edit_profile({rid: {"id": rid, "install": "OnDemand", "idleTTL": str(IDLE_TTL) + "s"}})
-        require(self.h.advertised(rid, "ready")
-                and epoch(self.current(rid)) == epoch(eager),
-                "Eager to OnDemand removed an existing installation")
         name = self.pod(rid, "idle-held")
         _, lease = self.ready(name)
-        started = time.monotonic()
-        while time.monotonic() - started < IDLE_TTL + 5:
-            require(self.exists(root_path(lease["runtime"]) + "/rootfs")
-                    and self.h.advertised(rid, "ready"),
-                    "idle TTL collected a genuinely leased runtime")
-            validate_lease(self.h.lease(self.h.get("pod", name, self.h.namespace)),
-                           lease["runtime"], lease["taskID"])
-            time.sleep(2)
+        validate_lease(lease, eager, lease["taskID"])
+        profile_generation = self.edit_profile(
+            {rid: {"id": rid, "install": "OnDemand", "idleTTL": str(IDLE_TTL) + "s"}})
+        self.h.wait("warm OnDemand authorization and advertisement for the new profile generation", lambda:
+            self.warm_on_demand(rid, eager, profile_generation))
+        withdrawals = self.hold_idle_runtime(rid, name, lease)
         self.drain_pod(name, lease)
         drained = time.monotonic()
         idle_since = timestamp(self.read(f"{STORE}/{rid}/usage.json")["idleSince"])
@@ -941,7 +995,8 @@ class Lifecycle:
         installed = self.current(rid)
         require(epoch(installed) == epoch(eager), "mode switch changed inventory identity")
         self.h.record("mode transitions retain warm roots; idle TTL respects real leases and reinstalls eagerly",
-                      {"identity": eager, "idleTTLSeconds": IDLE_TTL,
+                      {"identity": eager, "idleTTLSeconds": IDLE_TTL, "profileGeneration": profile_generation,
+                       "temporaryAdvertisementWithdrawals": withdrawals,
                        "realDrainToReclaimSeconds": time.monotonic() - drained}, ["OD-06"])
         self.revoke(rid)
         self.finalize(rid, installed)

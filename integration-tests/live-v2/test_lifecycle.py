@@ -256,6 +256,84 @@ class EpochTests(unittest.TestCase):
                 l.recreated(old, bad)
 
 
+class IdleTTLTests(unittest.TestCase):
+    def fixture(self):
+        fixture = l.Lifecycle.__new__(l.Lifecycle)
+        fixture.exists = Mock(return_value=True)
+        fixture.current = Mock(return_value=identity())
+        fixture.h = SimpleNamespace(namespace="private", get=Mock(return_value={}),
+                                    lease=Mock(return_value=lease()), node_snapshot=Mock(),
+                                    advertised=Mock())
+        return fixture
+
+    def node(self, label="ready", **changes):
+        runtime = identity()
+        detail = {"install": "OnDemand", "state": "ready", "installed": True,
+                  "inventoryUID": runtime["inventoryUID"], "generation": runtime["generation"],
+                  "digest": runtime["sourceDigest"]}
+        detail.update(changes)
+        labels = {} if label is None else {"brewlet.sh/runtime." + RUNTIME: label}
+        return {"metadata": {"labels": labels, "annotations": {
+            "brewlet.sh/runtime-images": json.dumps({RUNTIME: detail})}}}
+
+    def run_hold(self, fixture):
+        clock = SimpleNamespace(now=0)
+        with patch.object(l, "IDLE_TTL", 2), patch.object(l, "IDLE_ADVERTISEMENT_GRACE", 4), \
+             patch.object(l.time, "monotonic", side_effect=lambda: clock.now), \
+             patch.object(l.time, "sleep", side_effect=lambda duration: setattr(
+                 clock, "now", clock.now + duration)):
+            return fixture.hold_idle_runtime(RUNTIME, "held", lease())
+
+    def test_mode_transition_waits_for_current_ondemand_profile_authority(self):
+        fixture = self.fixture()
+        detail = json.loads(self.node()["metadata"]["annotations"]["brewlet.sh/runtime-images"])[RUNTIME]
+        fixture.h.advertised.return_value = dict(detail, install="Eager")
+        auth = {**identity(), "digest": identity()["sourceDigest"], "profileGeneration": 7,
+                "install": "OnDemand", "state": "ready", "revoked": False,
+                "expiresAt": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()}
+        fixture.auth = Mock(return_value=auth)
+        self.assertFalse(fixture.warm_on_demand(RUNTIME, identity(), 8))
+        fixture.h.advertised.return_value = detail
+        self.assertFalse(fixture.warm_on_demand(RUNTIME, identity(), 8))
+        auth["profileGeneration"] = 8
+        self.assertEqual(fixture.warm_on_demand(RUNTIME, identity(), 8), detail)
+        fixture.exists.return_value = False
+        with self.assertRaisesRegex(Failure, "removed an existing installation"):
+            fixture.warm_on_demand(RUNTIME, identity(), 8)
+
+    def test_brief_capability_withdrawal_keeps_checking_real_root_and_lease(self):
+        fixture = self.fixture()
+        fixture.h.node_snapshot.side_effect = [
+            self.node(), self.node(None), self.node(), self.node()]
+        self.assertEqual(self.run_hold(fixture), 1)
+        self.assertEqual(fixture.exists.call_count, 4)
+        self.assertEqual(fixture.h.lease.call_count, 4)
+
+        fixture = self.fixture()
+        fixture.h.node_snapshot.return_value = self.node(None)
+        fixture.exists.side_effect = [True, False]
+        with self.assertRaisesRegex(Failure, "removed the root"):
+            self.run_hold(fixture)
+
+        fixture = self.fixture()
+        fixture.h.node_snapshot.return_value = self.node(None)
+        fixture.h.lease.side_effect = [lease(), dict(lease(), taskID="f" * 64)]
+        with self.assertRaisesRegex(Failure, "exact CRI task"):
+            self.run_hold(fixture)
+
+    def test_persistent_or_inconsistent_advertisement_still_fails(self):
+        fixture = self.fixture()
+        fixture.h.node_snapshot.return_value = self.node(None)
+        with self.assertRaisesRegex(Failure, "readiness did not recover"):
+            self.run_hold(fixture)
+        self.assertEqual(fixture.h.lease.call_count, 3)
+
+        fixture = self.fixture()
+        fixture.h.node_snapshot.return_value = self.node("available")
+        with self.assertRaisesRegex(Failure, "advertisement changed.*available"):
+            self.run_hold(fixture)
+
+
 class ProfileSafetyTests(unittest.TestCase):
     def test_profile_replacement_preserves_base_uid_and_resource_version(self):
         original = profile()
