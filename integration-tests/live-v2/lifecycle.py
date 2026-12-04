@@ -888,10 +888,12 @@ class Lifecycle:
     def worker_if_running(self, predecessor=None):
         return self.worker(allow_starting=True, predecessor=predecessor)
 
-    def warm_on_demand(self, rid, eager, profile_generation):
+    def warm_on_demand(self, rid, eager, profile_generation, name, lease):
         require(self.exists(root_path(eager) + "/rootfs")
                 and epoch(self.current(rid)) == epoch(eager),
                 "Eager to OnDemand removed an existing installation")
+        validate_lease(self.h.lease(self.h.get("pod", name, self.h.namespace)),
+                       eager, lease["taskID"])
         detail = self.h.advertised(rid, "ready", eager["generation"])
         if (not detail or detail.get("install") != "OnDemand"
                 or detail.get("installed") is not True
@@ -935,15 +937,18 @@ class Lifecycle:
             require(all(observation[key] == value for key, value in expected.items())
                     and observation["installed"] is True and label in (None, "ready"),
                     "leased runtime advertisement changed: " + json.dumps(observation, sort_keys=True))
+            now = time.monotonic()
+            if withdrawn_at is not None:
+                require(now - withdrawn_at < IDLE_ADVERTISEMENT_GRACE,
+                        "leased runtime readiness was not confirmed within the grace period: "
+                        + json.dumps(observation, sort_keys=True))
             if label == "ready":
                 withdrawn_at = None
             else:
                 # Mutability probing briefly removes the label without changing inventory.
                 if withdrawn_at is None:
-                    withdrawn_at = time.monotonic()
+                    withdrawn_at = now
                     withdrawals += 1
-                require(time.monotonic() - withdrawn_at < IDLE_ADVERTISEMENT_GRACE,
-                        "leased runtime readiness did not recover: " + json.dumps(observation, sort_keys=True))
             time.sleep(2)
         return withdrawals
 
@@ -979,7 +984,7 @@ class Lifecycle:
         profile_generation = self.edit_profile(
             {rid: {"id": rid, "install": "OnDemand", "idleTTL": str(IDLE_TTL) + "s"}})
         self.h.wait("warm OnDemand authorization and advertisement for the new profile generation", lambda:
-            self.warm_on_demand(rid, eager, profile_generation))
+            self.warm_on_demand(rid, eager, profile_generation, name, lease))
         withdrawals = self.hold_idle_runtime(rid, name, lease)
         self.drain_pod(name, lease)
         drained = time.monotonic()

@@ -292,14 +292,18 @@ class IdleTTLTests(unittest.TestCase):
                 "install": "OnDemand", "state": "ready", "revoked": False,
                 "expiresAt": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()}
         fixture.auth = Mock(return_value=auth)
-        self.assertFalse(fixture.warm_on_demand(RUNTIME, identity(), 8))
+        self.assertFalse(fixture.warm_on_demand(RUNTIME, identity(), 8, "held", lease()))
         fixture.h.advertised.return_value = detail
-        self.assertFalse(fixture.warm_on_demand(RUNTIME, identity(), 8))
+        self.assertFalse(fixture.warm_on_demand(RUNTIME, identity(), 8, "held", lease()))
         auth["profileGeneration"] = 8
-        self.assertEqual(fixture.warm_on_demand(RUNTIME, identity(), 8), detail)
+        self.assertEqual(fixture.warm_on_demand(RUNTIME, identity(), 8, "held", lease()), detail)
+        fixture.h.lease.return_value = dict(lease(), taskID="f" * 64)
+        with self.assertRaisesRegex(Failure, "exact CRI task"):
+            fixture.warm_on_demand(RUNTIME, identity(), 8, "held", lease())
+        fixture.h.lease.return_value = lease()
         fixture.exists.return_value = False
         with self.assertRaisesRegex(Failure, "removed an existing installation"):
-            fixture.warm_on_demand(RUNTIME, identity(), 8)
+            fixture.warm_on_demand(RUNTIME, identity(), 8, "held", lease())
 
     def test_brief_capability_withdrawal_keeps_checking_real_root_and_lease(self):
         fixture = self.fixture()
@@ -324,9 +328,14 @@ class IdleTTLTests(unittest.TestCase):
     def test_persistent_or_inconsistent_advertisement_still_fails(self):
         fixture = self.fixture()
         fixture.h.node_snapshot.return_value = self.node(None)
-        with self.assertRaisesRegex(Failure, "readiness did not recover"):
+        with self.assertRaisesRegex(Failure, "readiness was not confirmed"):
             self.run_hold(fixture)
         self.assertEqual(fixture.h.lease.call_count, 3)
+
+        fixture = self.fixture()
+        fixture.h.node_snapshot.side_effect = [self.node(None), self.node(None), self.node(), self.node()]
+        with self.assertRaisesRegex(Failure, "readiness was not confirmed"):
+            self.run_hold(fixture)
 
         fixture = self.fixture()
         fixture.h.node_snapshot.return_value = self.node("available")
