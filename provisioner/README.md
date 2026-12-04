@@ -109,7 +109,8 @@ The operator mounts the node at `/host`, plus `/var/lib/containerd` and
 `/opt/brewlet/runtimes`; immutable generations contain `rootfs` and
 `metadata.json`. `current` is a relative epoch/generation symlink. Root-owned
 `authorization.json` records are separate, expire after five minutes, and are
-renewed only from fresh approval and ownership reads. A single cross-process
+renewed only from fresh approval and ownership reads, including for unchanged
+offered runtimes during a long installation. A single cross-process
 writer lock prevents competing provisioners. Per-ID locks serialize current
 selection, leases, generation publication, and collection.
 Generation pins use strict JSON with unique members, an exact positive

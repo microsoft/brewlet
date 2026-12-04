@@ -6,7 +6,10 @@ from datetime import datetime, timezone
 import importlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
+import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -339,6 +342,163 @@ class IsolationTests(unittest.TestCase):
 
 
 class ControllerReadinessTests(unittest.TestCase):
+    def rotation_fixture(self):
+        target = image()
+        target["status"]["rotation"] = {
+            "generation": 2, "digest": target["status"]["digest"],
+            "participants": [{"uid": "real-host-uid", "observedGeneration": 2}]}
+        target["status"]["conditions"] = [{
+            "type": "RotationComplete", "status": "True", "observedGeneration": 2}]
+        node = {
+            "metadata": {
+                "uid": "real-host-uid",
+                "labels": {"brewlet.sh/owner-uid": "profile-uid",
+                           "brewlet.sh/owner-node-uid": "real-host-uid",
+                           "brewlet.sh/runtime": "ready", "brewlet.sh/runtime." + RID: "ready",
+                           "brewlet.test/pool": RUN, "kubernetes.io/arch": "amd64"},
+                "annotations": {"brewlet.sh/runtime-images": json.dumps({RID: {
+                    "state": "ready", "installed": True, "inventoryUID": EPOCH,
+                    "generation": 2, "digest": target["status"]["digest"]}})}},
+            "spec": {}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
+        return node, target
+
+    def test_completed_rotation_requires_matching_schedulable_current_participant(self):
+        node, target = self.rotation_fixture()
+
+        def capacity(n, i):
+            return ce.rotation_capacity(n, [i], "real-host-uid", "profile-uid", "amd64", RUN)
+
+        self.assertTrue(capacity(node, target))
+        stale = copy.deepcopy(node)
+        inventory = json.loads(stale["metadata"]["annotations"]["brewlet.sh/runtime-images"])
+        inventory[RID]["generation"] = 1
+        stale["metadata"]["annotations"]["brewlet.sh/runtime-images"] = json.dumps(inventory)
+        self.assertFalse(capacity(stale, target))
+        stale = copy.deepcopy(node)
+        inventory = json.loads(stale["metadata"]["annotations"]["brewlet.sh/runtime-images"])
+        inventory[RID]["digest"] = "sha256:" + "e" * 64
+        stale["metadata"]["annotations"]["brewlet.sh/runtime-images"] = json.dumps(inventory)
+        self.assertFalse(capacity(stale, target))
+        cordoned = copy.deepcopy(node)
+        cordoned["spec"]["unschedulable"] = True
+        self.assertFalse(capacity(cordoned, target))
+        tainted = copy.deepcopy(node)
+        tainted["spec"]["taints"] = [{"key": "other", "effect": "NoSchedule"}]
+        self.assertFalse(capacity(tainted, target))
+        foreign = copy.deepcopy(node)
+        foreign["metadata"]["labels"]["brewlet.sh/owner-uid"] = "other-profile"
+        self.assertFalse(capacity(foreign, target))
+        excluded = copy.deepcopy(target)
+        excluded["status"]["rotation"]["participants"] = []
+        excluded["status"]["rotation"]["excludedNodes"] = [
+            {"uid": "real-host-uid", "reason": "RotationStalled"}]
+        self.assertFalse(capacity(node, excluded))
+        stale_condition = copy.deepcopy(target)
+        stale_condition["status"]["conditions"][0]["observedGeneration"] = 1
+        self.assertFalse(capacity(node, stale_condition))
+
+    def test_rotation_capacity_requires_all_requested_targets(self):
+        node, first = self.rotation_fixture()
+        second = copy.deepcopy(first)
+        second["metadata"].update(name=RID + "-b", uid="second-epoch")
+        second_id = second["metadata"]["name"]
+        node["metadata"]["labels"]["brewlet.sh/runtime." + second_id] = "ready"
+        inventory = json.loads(node["metadata"]["annotations"]["brewlet.sh/runtime-images"])
+        inventory[second_id] = dict(inventory[RID], inventoryUID="second-epoch")
+        node["metadata"]["annotations"]["brewlet.sh/runtime-images"] = json.dumps(inventory)
+        self.assertTrue(ce.rotation_capacity(
+            node, [first, second], "real-host-uid", "profile-uid", "amd64", RUN))
+        second["status"]["rotation"]["participants"] = []
+        self.assertFalse(ce.rotation_capacity(
+            node, [first, second], "real-host-uid", "profile-uid", "amd64", RUN))
+
+    def test_rotation_capacity_waits_for_excluded_node_to_recover(self):
+        h = fake_harness()
+        h.profile, h.arch, h.timeout = "profile", "amd64", 600
+        h.owned[("nodeprofile", "", h.profile)] = "profile-uid"
+        ready_node, ready_image = self.rotation_fixture()
+        excluded_node = copy.deepcopy(ready_node)
+        excluded_node["metadata"]["labels"].pop("brewlet.sh/runtime." + RID)
+        excluded_image = copy.deepcopy(ready_image)
+        excluded_image["status"]["rotation"]["participants"] = []
+        excluded_image["status"]["rotation"]["excludedNodes"] = [
+            {"uid": h.node_uid, "reason": "RotationStalled"}]
+        h.node_snapshot = Mock(side_effect=[excluded_node, ready_node])
+        control = ce.ControlEdges(h)
+        control.image = Mock(side_effect=[excluded_image, excluded_image, ready_image])
+
+        def wait(_description, predicate, *, timeout):
+            self.assertEqual(timeout, 1800)
+            self.assertFalse(predicate())
+            self.assertTrue(predicate())
+            return True
+
+        h.wait = wait
+        control.wait_rotation_capacity([RID])
+        self.assertEqual(h.node_snapshot.call_count, 2)
+
+    def test_rotation_capacity_rejects_a_changed_target(self):
+        h = fake_harness()
+        h.profile, h.arch, h.timeout = "profile", "amd64", 600
+        h.owned[("nodeprofile", "", h.profile)] = "profile-uid"
+        _, target = self.rotation_fixture()
+        newer = copy.deepcopy(target)
+        newer["status"]["generation"] = 3
+        control = ce.ControlEdges(h)
+        control.image = Mock(side_effect=[target, newer])
+        h.wait = lambda _description, predicate, *, timeout: predicate()
+        h.delivery = SimpleNamespace(password="fixture-password")
+        control.capture_provisioning_diagnostics = Mock()
+        control.capture_provisioner_errors = Mock()
+        control.capture_operator_errors = Mock()
+        with self.assertRaisesRegex(ce.Failure, "approved rotation target changed"):
+            control.wait_rotation_capacity([RID])
+
+    def test_rotation_capacity_timeout_reports_exclusion_and_caps_wait(self):
+        h = fake_harness()
+        h.profile, h.arch, h.timeout = "profile", "amd64", 1800
+        h.owned[("nodeprofile", "", h.profile)] = "profile-uid"
+        h.delivery = SimpleNamespace(password="fixture-password")
+        node, target = self.rotation_fixture()
+        target["status"]["rotation"]["participants"] = []
+        target["status"]["rotation"]["excludedNodes"] = [
+            {"uid": h.node_uid, "reason": "RotationStalled"}]
+        h.node_snapshot = Mock(return_value=node)
+        control = ce.ControlEdges(h)
+        control.image = Mock(return_value=target)
+        control.capture_provisioning_diagnostics = Mock()
+        control.capture_provisioner_errors = Mock()
+        control.capture_operator_errors = Mock()
+
+        def wait(_description, predicate, *, timeout):
+            self.assertEqual(timeout, 1800)
+            self.assertFalse(predicate())
+            raise ce.Failure("capacity timeout")
+
+        h.wait = wait
+        with self.assertRaisesRegex(ce.Failure, "capacity timeout.*RotationStalled"):
+            control.wait_rotation_capacity([RID])
+        control.capture_provisioning_diagnostics.assert_called_once()
+        control.capture_provisioner_errors.assert_called_once()
+        control.capture_operator_errors.assert_called_once_with(RID)
+
+    def test_strategy_matrix_does_not_enable_restarts_without_rotation_capacity(self):
+        h = fake_harness()
+        control = ce.ControlEdges(h)
+        control.create_inventory = Mock(return_value="previous-epoch")
+        control.workload = Mock(return_value=workload())
+        control.apply_workload = Mock()
+        control.wait_ready = Mock(return_value=[pod("old")])
+        control.patch_workload = Mock()
+        control.rotate = Mock()
+        control.wait_rotation_capacity = Mock(side_effect=ce.Failure("node remains excluded"))
+        control.complete_rotation = Mock()
+        control.enable = Mock()
+        with self.assertRaisesRegex(ce.Failure, "node remains excluded"):
+            control.strategy_matrix()
+        control.enable.assert_not_called()
+        control.complete_rotation.assert_not_called()
+
     def test_companion_rotation_initializes_diagnostics_without_claiming_control_suite(self):
         h = fake_harness()
         h.result = {"gaps": ["focused companion only"]}
@@ -370,13 +530,17 @@ class ControllerReadinessTests(unittest.TestCase):
         h.kubectl.return_value = subprocess.CompletedProcess([], 0,
             "ordinary line with private-environment-detail\n"
             "runtime binding observation unavailable: Authorization: Bearer secret-token "
-            "fixture-password-not-public\n", "")
+            "fixture-password-not-public\n"
+            "runtime-revocation-cleanup-deferred: id=retired fixture-password-not-public\n"
+            "runtime-revocation-sweep: id=retired duration=12s\n", "")
         control = ce.ControlEdges(h)
         control.capture_provisioner_errors()
         rows = h.result["controlAcceptance"]["provisionerErrors"]
         self.assertEqual(h.kubectl.call_count, 1)
         self.assertEqual(rows[0]["podUID"], "worker-uid")
-        self.assertEqual(len(rows[0]["errors"]), 1)
+        self.assertEqual(len(rows[0]["errors"]), 2)
+        self.assertEqual(len(rows[0]["reconciliationTimings"]), 1)
+        self.assertIn("runtime-revocation-sweep:", rows[0]["reconciliationTimings"][0])
         retained = json.dumps(rows)
         for private in ("secret-token", "fixture-password-not-public", "private-environment-detail"):
             self.assertNotIn(private, retained)
@@ -455,6 +619,110 @@ class ControllerReadinessTests(unittest.TestCase):
         self.assertNotIn("unrelatedPrivateField", diagnostic["status"])
         original["status"]["conditions"][0]["reason"] = "changed-later"
         self.assertEqual(diagnostic["status"]["conditions"][0]["reason"], "RotationProgressing")
+
+    def test_restart_timeout_diagnostics_capture_owned_pod_blockers_and_redact(self):
+        h = fake_harness()
+        h.delivery = SimpleNamespace(password="fixture-password-not-public")
+        pending = pod("pending", ready=False)
+        pending["spec"].pop("nodeName")
+        pending["status"] = {
+            "phase": "Pending",
+            "conditions": [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable",
+                            "message": "Insufficient memory Authorization: Bearer secret-token"}],
+            "containerStatuses": [{"name": "app", "ready": False,
+                                   "state": {"waiting": {"reason": "CreateContainerError",
+                                                         "message": "fixture-password-not-public"}}}],
+            "unrelatedPrivateField": "not-exported",
+        }
+        h.get.return_value = {"items": [
+            {"involvedObject": {"uid": "pending"}, "reason": "FailedScheduling",
+             "message": "untolerated startup taint " + "x" * 800, "count": 3},
+            {"involvedObject": {"uid": "foreign"}, "reason": "ForeignEvent",
+             "message": "not-exported"},
+        ]}
+        h.node_snapshot = Mock(return_value={
+            "metadata": {"uid": "node-uid"},
+            "spec": {"taints": [{"key": ce.FENCE, "value": "provisioning", "effect": "NoSchedule"}]},
+            "status": {"conditions": [{"type": "Ready", "status": "True"}],
+                       "allocatable": {"cpu": "4", "memory": "7Gi", "pods": "110"},
+                       "private": "not-exported"},
+        })
+        control = ce.ControlEdges(h)
+        control.pods = Mock(return_value=[pending])
+        target = image()
+        target["status"]["rotation"] = {"excludedNodes": [{"name": h.node, "reason": "RotationStalled"}]}
+        target["status"]["taskObservations"] = [{"nodeName": h.node, "reason": "ObservationUnavailable"}]
+        control.image = Mock(return_value=target)
+        acceptance = h.result["controlAcceptance"]
+        acceptance["workloadDiagnostics"] = {"work": {"uid": UID, "expectedPhase": "Complete"}}
+        acceptance["provisioningDiagnostics"] = {"startupFences": [{"key": ce.FENCE}]}
+        acceptance["provisionerErrors"] = [{"errors": ["runtime binding observation unavailable"]}]
+        control.capture_provisioning_diagnostics = Mock()
+        control.capture_provisioner_errors = Mock()
+        control.capture_operator_errors = Mock()
+
+        rendered = control.restart_timeout_diagnostics("work", RID)
+        diagnostic = json.loads(rendered)
+        self.assertEqual(diagnostic["pods"][0]["conditions"][0]["reason"], "Unschedulable")
+        self.assertEqual(diagnostic["pods"][0]["containers"][0]["waiting"]["reason"],
+                         "CreateContainerError")
+        self.assertEqual(diagnostic["events"][0]["reason"], "FailedScheduling")
+        self.assertEqual(len(diagnostic["events"][0]["message"]), 600)
+        self.assertEqual(len(diagnostic["events"]), 1)
+        self.assertEqual(diagnostic["node"]["taints"][0]["key"], ce.FENCE)
+        self.assertEqual(diagnostic["runtime"]["rotation"]["excludedNodes"][0]["reason"],
+                         "RotationStalled")
+        self.assertEqual(diagnostic["runtime"]["taskObservations"][0]["reason"],
+                         "ObservationUnavailable")
+        for private in ("secret-token", "fixture-password-not-public", "not-exported", "ForeignEvent"):
+            self.assertNotIn(private, rendered)
+        self.assertIn("<redacted>", rendered)
+
+    def test_restart_diagnostic_failures_do_not_hide_other_evidence(self):
+        h = fake_harness()
+        h.delivery = SimpleNamespace(password="fixture-password-not-public")
+        h.node_snapshot = Mock(side_effect=ce.Failure("node API unavailable"))
+        control = ce.ControlEdges(h)
+        control.pods = Mock(side_effect=ce.Failure("pods API unavailable"))
+        control.image = Mock(return_value=image())
+        control.capture_provisioning_diagnostics = Mock(side_effect=ce.Failure("profile API unavailable"))
+        control.capture_provisioner_errors = Mock()
+        control.capture_operator_errors = Mock()
+        h.result["controlAcceptance"]["provisioningDiagnostics"] = {"stale": True}
+        diagnostic = json.loads(control.restart_timeout_diagnostics("work", RID))
+        self.assertEqual({row["source"] for row in diagnostic["diagnosticFailures"]},
+                         {"pods", "node", "provisioningDiagnostics"})
+        self.assertNotIn("provisioningDiagnostics", diagnostic)
+        self.assertEqual(diagnostic["runtime"]["generation"], 2)
+        control.capture_operator_errors.assert_called_once_with(RID)
+
+    def test_native_restart_preserves_timeout_if_diagnostics_fail(self):
+        h = fake_harness()
+        h.delivery = SimpleNamespace(password="fixture-password-not-public")
+        h.record = Mock()
+        h.wait = Mock(side_effect=ce.Failure("original native restart timeout"))
+        control = ce.ControlEdges(h)
+        obj, old = workload(), pod("old")
+        obj["spec"]["template"]["metadata"]["annotations"].pop(ce.ROLLOUT + RID)
+        control.create_inventory = Mock(return_value="previous-epoch")
+        control.workload = Mock(return_value=obj)
+        control.apply_workload = Mock()
+        control.wait_ready = Mock(return_value=[old])
+        control.patch_workload = Mock()
+        control.rotate = Mock()
+        control.wait_rotation_capacity = Mock()
+        control.complete_rotation = Mock()
+        control.get_workload = Mock(return_value=obj)
+        control.pods = Mock(return_value=[old])
+        control.enable = Mock()
+        control.restart_timeout_diagnostics = Mock(
+            side_effect=ce.Failure("diagnostic failed: fixture-password-not-public"))
+
+        with self.assertRaises(ce.Failure) as raised:
+            control.strategy_matrix()
+        self.assertIn("original native restart timeout", str(raised.exception))
+        self.assertIn("diagnostic failed: <redacted>", str(raised.exception))
+        self.assertNotIn(h.delivery.password, str(raised.exception))
 
     def test_terminal_history_does_not_count_as_an_active_replica(self):
         h = fake_harness()
@@ -797,6 +1065,7 @@ class PacingTests(unittest.TestCase):
         control.wait_ready = lambda name: calls.append("ready " + name)
         control.restore_release = lambda: calls.append("disable")
         control.rotate = lambda rid, _: calls.append("rotate " + rid)
+        control.wait_rotation_capacity = lambda ids: calls.append("rotated capacity " + ",".join(ids))
         control.complete_rotation = lambda rid: calls.append("installed " + rid)
         control.enable = lambda **kwargs: calls.append("enable " + str(kwargs["workload_deadline"]))
 
@@ -814,7 +1083,8 @@ class PacingTests(unittest.TestCase):
         self.assertEqual(calls, [
             "disable", "capacity first", "apply pace-0", "ready pace-0",
             "capacity second", "apply pace-1", "ready pace-1",
-            "rotate first", "rotate second", "installed first", "installed second",
+            "rotate first", "rotate second", "rotated capacity first,second",
+            "installed first", "installed second",
             "enable 60", "sample"])
 
 
@@ -899,6 +1169,34 @@ class BlockedPodTests(unittest.TestCase):
             with self.assertRaises(ce.Failure):
                 ce.blocked_pod_evidence(row(phase, blockedPods=[self.blocked()]),
                                         [self.waiting_pod()], 2, [])
+
+    def admission_case(self):
+        w = workload()
+        w["spec"]["template"].setdefault("spec", {})["nodeName"] = "excluded-node"
+        w["status"] = {"conditions": [{"type": "ReplicaFailure", "status": "True", "message":
+            'admission webhook "pods.brewlet.sh" denied the request: NoCompatibleRuntime: bound node'}]}
+        record = row("Deferred", message="replacement Pod admission refused: NoCompatibleRuntime")
+        return record, w, [{"uid": "excluded-uid", "name": "excluded-node"}]
+
+    def test_admission_denied_bound_replacement_is_genuine_deferral(self):
+        record, w, excluded = self.admission_case()
+        evidence = ce.admission_denied_evidence(record, w, [pod()], 3, excluded)
+        self.assertEqual(evidence["node"], "excluded-node")
+        self.assertEqual(evidence["retainedPods"][0]["pinnedGenerations"], [2])
+
+    def test_admission_denied_evidence_rejects_unproven_denials(self):
+        record, w, excluded = self.admission_case()
+        cases = {
+            "admitted target pin": (record, w, [pod()], 2, excluded),
+            "not excluded": (record, w, [pod()], 3, [{"uid": "x", "name": "other"}]),
+            "failed": (dict(record, phase="Failed"), w, [pod()], 3, excluded),
+            "foreign denial": (record, {**w, "status": {"conditions": [dict(
+                w["status"]["conditions"][0], message="NoCompatibleRuntime elsewhere")]}},
+                [pod()], 3, excluded),
+        }
+        for name, args in cases.items():
+            with self.subTest(name), self.assertRaises(ce.Failure):
+                ce.admission_denied_evidence(*args)
 
 
 class APIRequestTests(unittest.TestCase):
@@ -1166,13 +1464,49 @@ class ReleaseCASTests(unittest.TestCase):
 
     def test_admission_container_uses_importable_layout_and_valid_json_entrypoint(self):
         dockerfile = ce.release_dockerfile(RUN)
-        self.assertIn("COPY harness.py interceptor.py control_edges.py /acceptance/live-v2/", dockerfile)
+        self.assertIn("COPY acceptance /acceptance/", dockerfile)
         line = [v for v in dockerfile.splitlines() if v.startswith("ENTRYPOINT ")][0]
         command = json.loads(line[len("ENTRYPOINT "):])
         self.assertEqual(command[:2], ["python3", "-c"])
         self.assertIn("'/acceptance/live-v2'", command[2])
         self.assertIn("control_edges._serve_release_admission()", command[2])
         self.assertNotIn("production_cleanup()", command[2])
+
+    def test_admission_container_layout_imports_control_edges(self):
+        with tempfile.TemporaryDirectory() as root:
+            for source, target in ce.RELEASE_FIXTURE_FILES:
+                path = Path(root) / target
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, path)
+            # Rebase the container's absolute paths onto the copied layout.
+            code = ce.RELEASE_IMPORT.replace("'/acceptance/live-v2'", repr(root + "/acceptance/live-v2"))
+            result = subprocess.run([sys.executable, "-I", "-c", code], cwd=root,
+                                    capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_release_interceptor_can_schedule_through_the_startup_fence(self):
+        with tempfile.TemporaryDirectory() as root:
+            h = fake_harness()
+            h.work = Path(root)
+            h.profile = "profile"
+            h.build, h.load_image, h.wait = Mock(), Mock(), Mock()
+            h.kubectl.return_value = SimpleNamespace(returncode=0)
+
+            def write_certificate(command):
+                Path(command[command.index("-keyout") + 1]).write_text("key")
+                Path(command[command.index("-out") + 1]).write_text("certificate")
+
+            h.run.side_effect = write_certificate
+            with patch.object(ce, "_release_config", return_value=self.config):
+                ce.before_cleanup(h)
+            deployment = next(call.args[0] for call in h.apply.call_args_list
+                              if call.args[0]["kind"] == "Deployment")
+            spec = deployment["spec"]["template"]["spec"]
+            self.assertNotEqual(spec.get("runtimeClassName"), "brewlet")
+            self.assertEqual(spec["tolerations"], [{
+                "key": ce.FENCE, "operator": "Equal",
+                "value": "provisioning", "effect": "NoSchedule",
+            }])
 
     def test_real_release_interceptor_mutates_once_then_requires_conflict_and_fresh_rv(self):
         engine = self.engine()

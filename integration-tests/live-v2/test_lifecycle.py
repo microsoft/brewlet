@@ -53,6 +53,7 @@ class WorkerRestartTests(unittest.TestCase):
                                     app_images={"python": "fixture@sha256:" + CONTAINER},
                                     initial={"python": {"pod": base}}, get=Mock(return_value=base))
         fixture.inventory = Mock(return_value=RUNTIME)
+        fixture.current = Mock(return_value=identity())
         return fixture
 
     def test_direct_cri_sandbox_declares_systemd_parent_and_shared_pod_pid_namespace(self):
@@ -80,6 +81,11 @@ class WorkerRestartTests(unittest.TestCase):
         self.assertEqual(container["labels"]["io.kubernetes.pod.namespace"], "private")
         self.assertEqual(container["labels"]["io.kubernetes.pod.name"], sandbox["metadata"]["name"])
         self.assertEqual(container["labels"]["io.kubernetes.container.name"], container["metadata"]["name"])
+        self.assertEqual(RUNTIME, sandbox["annotations"][
+            "runtime-image.brewlet.sh/" + container["metadata"]["name"]])
+        self.assertEqual(l.pin(identity()), json.loads(
+            sandbox["annotations"]["runtime-generation.brewlet.sh/" + RUNTIME]))
+        self.assertTrue(container["linux"]["security_context"]["readonly_rootfs"])
         self.assertEqual(container["image"],
                          {"image": "sha256:" + CONTAINER, "user_specified_image": "fixture@sha256:" + CONTAINER})
 
@@ -250,6 +256,93 @@ class EpochTests(unittest.TestCase):
                 l.recreated(old, bad)
 
 
+class IdleTTLTests(unittest.TestCase):
+    def fixture(self):
+        fixture = l.Lifecycle.__new__(l.Lifecycle)
+        fixture.exists = Mock(return_value=True)
+        fixture.current = Mock(return_value=identity())
+        fixture.h = SimpleNamespace(namespace="private", get=Mock(return_value={}),
+                                    lease=Mock(return_value=lease()), node_snapshot=Mock(),
+                                    advertised=Mock())
+        return fixture
+
+    def node(self, label="ready", **changes):
+        runtime = identity()
+        detail = {"install": "OnDemand", "state": "ready", "installed": True,
+                  "inventoryUID": runtime["inventoryUID"], "generation": runtime["generation"],
+                  "digest": runtime["sourceDigest"]}
+        detail.update(changes)
+        labels = {} if label is None else {"brewlet.sh/runtime." + RUNTIME: label}
+        return {"metadata": {"labels": labels, "annotations": {
+            "brewlet.sh/runtime-images": json.dumps({RUNTIME: detail})}}}
+
+    def run_hold(self, fixture):
+        clock = SimpleNamespace(now=0)
+        with patch.object(l, "IDLE_TTL", 2), patch.object(l, "IDLE_ADVERTISEMENT_GRACE", 4), \
+             patch.object(l.time, "monotonic", side_effect=lambda: clock.now), \
+             patch.object(l.time, "sleep", side_effect=lambda duration: setattr(
+                 clock, "now", clock.now + duration)):
+            return fixture.hold_idle_runtime(RUNTIME, "held", lease())
+
+    def test_mode_transition_waits_for_current_ondemand_profile_authority(self):
+        fixture = self.fixture()
+        detail = json.loads(self.node()["metadata"]["annotations"]["brewlet.sh/runtime-images"])[RUNTIME]
+        fixture.h.advertised.return_value = dict(detail, install="Eager")
+        auth = {**identity(), "digest": identity()["sourceDigest"], "profileGeneration": 7,
+                "install": "OnDemand", "state": "ready", "revoked": False,
+                "expiresAt": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()}
+        fixture.auth = Mock(return_value=auth)
+        self.assertFalse(fixture.warm_on_demand(RUNTIME, identity(), 8, "held", lease()))
+        fixture.h.advertised.return_value = detail
+        self.assertFalse(fixture.warm_on_demand(RUNTIME, identity(), 8, "held", lease()))
+        auth["profileGeneration"] = 8
+        self.assertEqual(fixture.warm_on_demand(RUNTIME, identity(), 8, "held", lease()), detail)
+        fixture.h.lease.return_value = dict(lease(), taskID="f" * 64)
+        with self.assertRaisesRegex(Failure, "exact CRI task"):
+            fixture.warm_on_demand(RUNTIME, identity(), 8, "held", lease())
+        fixture.h.lease.return_value = lease()
+        fixture.exists.return_value = False
+        with self.assertRaisesRegex(Failure, "removed an existing installation"):
+            fixture.warm_on_demand(RUNTIME, identity(), 8, "held", lease())
+
+    def test_brief_capability_withdrawal_keeps_checking_real_root_and_lease(self):
+        fixture = self.fixture()
+        fixture.h.node_snapshot.side_effect = [
+            self.node(), self.node(None), self.node(), self.node()]
+        self.assertEqual(self.run_hold(fixture), 1)
+        self.assertEqual(fixture.exists.call_count, 4)
+        self.assertEqual(fixture.h.lease.call_count, 4)
+
+        fixture = self.fixture()
+        fixture.h.node_snapshot.return_value = self.node(None)
+        fixture.exists.side_effect = [True, False]
+        with self.assertRaisesRegex(Failure, "removed the root"):
+            self.run_hold(fixture)
+
+        fixture = self.fixture()
+        fixture.h.node_snapshot.return_value = self.node(None)
+        fixture.h.lease.side_effect = [lease(), dict(lease(), taskID="f" * 64)]
+        with self.assertRaisesRegex(Failure, "exact CRI task"):
+            self.run_hold(fixture)
+
+    def test_persistent_or_inconsistent_advertisement_still_fails(self):
+        fixture = self.fixture()
+        fixture.h.node_snapshot.return_value = self.node(None)
+        with self.assertRaisesRegex(Failure, "readiness was not confirmed"):
+            self.run_hold(fixture)
+        self.assertEqual(fixture.h.lease.call_count, 3)
+
+        fixture = self.fixture()
+        fixture.h.node_snapshot.side_effect = [self.node(None), self.node(None), self.node(), self.node()]
+        with self.assertRaisesRegex(Failure, "readiness was not confirmed"):
+            self.run_hold(fixture)
+
+        fixture = self.fixture()
+        fixture.h.node_snapshot.return_value = self.node("available")
+        with self.assertRaisesRegex(Failure, "advertisement changed.*available"):
+            self.run_hold(fixture)
+
+
 class ProfileSafetyTests(unittest.TestCase):
     def test_profile_replacement_preserves_base_uid_and_resource_version(self):
         original = profile()
@@ -299,6 +392,61 @@ class ProfileSafetyTests(unittest.TestCase):
         h.wait.assert_not_called()
         h.get.assert_not_called()
         h.node_exec.assert_not_called()
+
+    def test_dedicated_pod_pin_is_keyed_by_its_selected_runtime(self):
+        applied = []
+        h = SimpleNamespace(run_id=RUN, namespace="ns", profile="private",
+                            owned={("nodeprofile", "", "private"): "profile-uid"},
+                            pod=lambda name, language, **kwargs: {
+                                "metadata": {"name": name, "annotations": {
+                                    "runtime-image.brewlet.sh/app": "fixture-python"}},
+                                "spec": {"containers": [{"name": "app", "readinessProbe": {}}]}},
+                            apply=lambda obj: (applied.append(obj),
+                                               h.owned.__setitem__(("pod", "ns", obj["metadata"]["name"]), "uid")))
+        fixture = l.Lifecycle(h)
+        fixture.pod(RUNTIME, "old-epoch-pin", pin=l.pin(identity()))
+        annotations = applied[0]["metadata"]["annotations"]
+        self.assertEqual(RUNTIME, annotations["runtime-image.brewlet.sh/app"])
+        self.assertEqual(l.pin(identity()),
+                         json.loads(annotations["runtime-generation.brewlet.sh/" + RUNTIME]))
+        self.assertNotIn("runtime-generation.brewlet.sh/fixture-python", annotations)
+
+    def test_retired_generation_is_revoked_in_its_own_epoch_before_collection(self):
+        h = SimpleNamespace(run_id=RUN, profile="private",
+                            owned={("nodeprofile", "", "private"): "profile-uid"},
+                            wait=Mock())
+        fixture = l.Lifecycle(h)
+        fixture.guard = Mock()
+        built = []
+        fixture.replace_owned = Mock(side_effect=lambda kind, name, uid, build:
+                                     built.append(build({"spec": {"revokedGenerations": [7]}})))
+        fixture.inventories[RUNTIME] = {"uid": "inventory-new", "deleted": False}
+        with self.assertRaises(Failure):
+            fixture.revoke_generation(RUNTIME, identity())
+        fixture.replace_owned.assert_not_called()
+        fixture.inventories[RUNTIME]["uid"] = identity()["inventoryUID"]
+        fixture.revoke_generation(RUNTIME, identity())
+        self.assertEqual([7, identity()["generation"]], built[0]["spec"]["revokedGenerations"])
+        h.wait.assert_called_once()
+
+    def test_pinned_inventory_deletion_must_be_refused_for_the_live_pod(self):
+        denial = ("RuntimeImageReferenced: RuntimeImage x cannot be deleted while workloads "
+                  "pin its generations: Pod ns/life-epoch-old (generation 1)")
+        for returncode, stderr, ok in ((1, denial, True), (0, "", False),
+                                       (1, denial.replace("life-epoch-old", "other"), False)):
+            with self.subTest(returncode=returncode, stderr=stderr):
+                h = SimpleNamespace(run_id=RUN, namespace="ns", profile="private",
+                                    owned={("nodeprofile", "", "private"): "profile-uid"},
+                                    kubectl=Mock(return_value=SimpleNamespace(
+                                        returncode=returncode, stderr=stderr)),
+                                    get=Mock(return_value={"metadata": {}}))
+                fixture = l.Lifecycle(h)
+                if ok:
+                    fixture.refused_deletion(RUNTIME, "life-epoch-old")
+                else:
+                    with self.assertRaises(Failure):
+                        fixture.refused_deletion(RUNTIME, "life-epoch-old")
+                self.assertEqual(["All"], json.loads(h.kubectl.call_args.kwargs["input"])["dryRun"])
 
     def test_failed_profile_replace_never_updates_local_ownership_tracking(self):
         h = SimpleNamespace(run_id=RUN, profile="private",

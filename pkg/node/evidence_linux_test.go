@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -82,6 +83,26 @@ type evidenceTasks struct {
 
 func (e *evidenceTasks) List(context.Context, *tasksapi.ListTasksRequest, ...grpc.CallOption) (*tasksapi.ListTasksResponse, error) {
 	return &tasksapi.ListTasksResponse{Tasks: e.processes}, e.err
+}
+
+func TestExitedMountEvidenceSkipsOnlyProcessesWithoutMountNamespace(t *testing.T) {
+	open := &os.PathError{Op: "open", Path: "/proc/7/mountinfo", Err: syscall.EACCES}
+	for name, c := range map[string]struct {
+		openErr, statErr error
+		stat             string
+		want             bool
+	}{
+		"exiting task released namespaces": {openErr: &os.PathError{Op: "open", Err: syscall.EINVAL}, want: true},
+		"reaped before open":               {openErr: &os.PathError{Op: "open", Err: syscall.ENOENT}, want: true},
+		"reaped before stat":               {openErr: open, statErr: &os.PathError{Op: "open", Err: syscall.ESRCH}, want: true},
+		"zombie":                           {openErr: open, stat: "7 (a) b) Z 1", want: true},
+		"live unreadable process":          {openErr: open, stat: "7 (a) S 1"},
+		"unreadable stat":                  {openErr: open, statErr: &os.PathError{Op: "open", Err: syscall.EACCES}},
+	} {
+		if got := exitedMountEvidence(c.openErr, []byte(c.stat), c.statErr); got != c.want {
+			t.Errorf("%s: got %v, want %v", name, got, c.want)
+		}
+	}
 }
 
 func TestLinuxEvidenceReapsFailedCreateWithoutConfusingSharedRuntimeMounts(t *testing.T) {

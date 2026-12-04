@@ -235,6 +235,25 @@ func (w *Worker) Reconcile(ctx context.Context) error {
 			delete(w.platformProofs, id)
 		}
 	}
+	authorizations, err := w.Store.Authorizations()
+	if err != nil {
+		return errors.Join(err, w.withholdBaseline(ctx))
+	}
+	for _, a := range authorizations {
+		if a.ProfileUID != string(w.Authority.ProfileUID) {
+			return fmt.Errorf("ownership-fence-failed: foreign local inventory")
+		}
+		if !offered[a.ID] {
+			started := time.Now()
+			err := w.revokeRuntime(ctx, a.ID)
+			if elapsed := time.Since(started); elapsed >= 5*time.Second {
+				log.Printf("runtime-revocation-sweep: id=%s duration=%s", a.ID, elapsed.Round(time.Millisecond))
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
 	var failures []error
 	revokedTargetFailures := 0
 	for _, entry := range s.Spec.RuntimeImages {
@@ -314,20 +333,6 @@ func (w *Worker) Reconcile(ctx context.Context) error {
 		}
 		if fresh.UID != r.UID || fresh.Status.Generation != r.Status.Generation || fresh.Status.Digest != r.Status.Digest {
 			return fmt.Errorf("RuntimeImageUpdating: platform metadata target changed before authorization")
-		}
-		authorizations, err := w.Store.Authorizations()
-		if err != nil {
-			return errors.Join(err, w.withholdBaseline(ctx))
-		}
-		for _, a := range authorizations {
-			if a.ProfileUID != string(w.Authority.ProfileUID) {
-				return fmt.Errorf("ownership-fence-failed: foreign local inventory")
-			}
-			if !offered[a.ID] {
-				if err := w.revokeRuntime(ctx, a.ID); err != nil {
-					return err
-				}
-			}
 		}
 		state := "available"
 		installed := false
@@ -476,12 +481,18 @@ func (w *Worker) Reconcile(ctx context.Context) error {
 					}
 					return nil
 				}
+				publishStart := time.Now()
+				log.Printf("runtime-install-stage-publish-start id=%s generation=%d", r.Name, r.Status.Generation)
 				if err := w.Store.Publish(ctx, stage, m, fence); err != nil {
+					log.Printf("runtime-install-stage-publish-failed id=%s generation=%d duration=%s: %v",
+						r.Name, r.Status.Generation, time.Since(publishStart).Round(time.Millisecond), err)
 					if entry.Install == "OnDemand" {
 						w.Metrics.install(entry.ID, "failed", installStart)
 					}
 					return err
 				}
+				log.Printf("runtime-install-stage-publish-complete id=%s generation=%d duration=%s",
+					r.Name, r.Status.Generation, time.Since(publishStart).Round(time.Millisecond))
 				if m.ExecutionConfigKnown {
 					executionMetadata = m
 					executionMetadataKnown = true
@@ -693,12 +704,14 @@ func (w *Worker) publish(ctx context.Context, inventory map[string]api.NodeRunti
 			return fmt.Errorf("node-advertisement-failed: capability readback")
 		}
 	}
-	n = s.Node.DeepCopy()
-	n.Spec.Taints = slices.DeleteFunc(n.Spec.Taints, func(t corev1.Taint) bool {
-		return t.Key == api.StartupTaint && t.Effect == corev1.TaintEffectNoSchedule
-	})
-	if err := w.Client.Update(ctx, n); err != nil {
-		return fmt.Errorf("node-advertisement-failed: startup fence release: %w", err)
+	if control.HasStartupTaint(s.Node) {
+		n = s.Node.DeepCopy()
+		n.Spec.Taints = slices.DeleteFunc(n.Spec.Taints, func(t corev1.Taint) bool {
+			return t.Key == api.StartupTaint && t.Effect == corev1.TaintEffectNoSchedule
+		})
+		if err := w.Client.Update(ctx, n); err != nil {
+			return fmt.Errorf("node-advertisement-failed: startup fence release: %w", err)
+		}
 	}
 	s, err = w.check(ctx)
 	if err != nil {

@@ -1097,7 +1097,11 @@ failure remains `RestartFailed`.
 
 Pods already bound to excluded nodes can remain blocked by their pin;
 container-create failures do not reschedule them. Status reports
-`RestartDeferred` with the node, Pod UID, and pinned generation. The operator
+`RestartDeferred` with the node, Pod UID, and pinned generation. A replacement
+Pod bound to an excluded node is instead refused by admission with
+`NoCompatibleRuntime`; that refusal is also reported as `RestartDeferred`, even
+after a native Deployment progress-deadline failure, because it is a runtime
+availability block rather than an application rollout failure. The operator
 does not bypass the pin, delete pods, or override volume/node affinity to
 repair this. Recovery is to restore authorized provisioning on that node, or
 have the workload owner drain/replace the pod using the controller's normal

@@ -217,7 +217,11 @@ def guard_terminal_eviction(pod, cid):
     # container start; UID/Never and all pre-eviction CID checks remain required.
     require(value == "" and status.get("restartCount") in (0, 1)
             and status.get("state", {}).get("terminated", {}).get("reason") == "ContainerStatusUnknown",
-            "eviction reports a different or restarted accounting container")
+            "eviction reports a different or restarted accounting container: "
+            + json.dumps({"sameContainer": value == "containerd://" + cid,
+                          "containerIDPresent": bool(value),
+                          "restartCount": status.get("restartCount"),
+                          "state": status.get("state", {})}, sort_keys=True))
 
 
 def guard_node(node, name, uid, run_id, *, healthy=True):

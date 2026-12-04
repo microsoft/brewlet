@@ -5,6 +5,7 @@ package provisioner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -65,8 +67,11 @@ func (i *ContainerdInstaller) Stage(ctx context.Context, r *api.RuntimeImage, ba
 	if i.Snapshotter == "" {
 		i.Snapshotter = "overlayfs"
 	}
+	phases := stagePhases{started: time.Now()}
+	defer phases.log(r)
 	wanted := platforms.Normalize(platforms.DefaultSpec())
 	declared, err := i.runtimePlatforms(ctx, r, []ocispec.Platform{wanted})
+	phases.mark("platforms")
 	if err != nil {
 		return "", m, err
 	}
@@ -101,6 +106,7 @@ func (i *ContainerdInstaller) Stage(ctx context.Context, r *api.RuntimeImage, ba
 	if err != nil {
 		return "", m, err
 	}
+	phases.mark("image")
 	if image.Target().Digest.String() != r.Status.Digest {
 		return "", m, fmt.Errorf("approved source digest mismatch")
 	}
@@ -114,6 +120,7 @@ func (i *ContainerdInstaller) Stage(ctx context.Context, r *api.RuntimeImage, ba
 			return "", m, err
 		}
 	}
+	phases.mark("unpack")
 	config := selected.Config
 	if r.Spec.User.UID <= 0 || r.Spec.User.UID >= 1<<32-1 || r.Spec.User.GID <= 0 || r.Spec.User.GID >= 1<<32-1 {
 		return "", m, fmt.Errorf("invalid runtime app identity")
@@ -177,7 +184,12 @@ func (i *ContainerdInstaller) Stage(ctx context.Context, r *api.RuntimeImage, ba
 	if err := mount.All(mounts, source); err != nil {
 		return stage, m, err
 	}
-	copyErr := copyRoot(ctx, source, root)
+	phases.mark("snapshot")
+	stats, copyErr := copyRoot(ctx, source, root)
+	phases.mark("copy")
+	log.Printf("runtime-install-stage-copy id=%s generation=%d files=%d bytes=%d readWriteSum=%s fileSyncSum=%s",
+		r.Name, r.Status.Generation, stats.files, stats.bytes,
+		stats.readWrite.Round(time.Millisecond), stats.fileSync.Round(time.Millisecond))
 	if err := i.fence(ctx); err != nil {
 		return stage, m, err
 	}
@@ -193,7 +205,30 @@ func (i *ContainerdInstaller) Stage(ctx context.Context, r *api.RuntimeImage, ba
 	if err := node.ValidateRoot(root, &m); err != nil {
 		return stage, m, err
 	}
+	phases.mark("validate")
 	return stage, m, nil
+}
+
+// stagePhases logs where staging time goes, so a slow install can be told
+// apart from a registry, snapshot or copy stall.
+type stagePhases struct {
+	started time.Time
+	last    time.Time
+	parts   []string
+}
+
+func (p *stagePhases) mark(name string) {
+	now := time.Now()
+	since := p.last
+	if since.IsZero() {
+		since = p.started
+	}
+	p.parts = append(p.parts, name+"="+now.Sub(since).Round(time.Millisecond).String())
+	p.last = now
+}
+
+func (p *stagePhases) log(r *api.RuntimeImage) {
+	log.Printf("runtime-install-stage-phases id=%s generation=%d %s", r.Name, r.Status.Generation, strings.Join(p.parts, " "))
 }
 
 func (i *ContainerdInstaller) removeStagingSnapshot(ctx context.Context, snapshots snapshotapi.Snapshotter, key string) {
@@ -208,17 +243,37 @@ func (i *ContainerdInstaller) removeStagingSnapshot(ctx context.Context, snapsho
 	}
 }
 
-func copyRoot(ctx context.Context, source, destination string) error {
+type copyStats struct {
+	files     int
+	bytes     int64
+	readWrite time.Duration
+	fileSync  time.Duration
+}
+
+const copyParallelism = 4
+
+func copyRoot(ctx context.Context, source, destination string) (copyStats, error) {
+	return copyRootWithSync(ctx, source, destination, (*os.File).Sync)
+}
+
+func copyRootWithSync(ctx context.Context, source, destination string, syncFile func(*os.File) error) (copyStats, error) {
 	type directory struct {
 		path string
 		info os.FileInfo
 	}
 	var directories []directory
-	err := filepath.WalkDir(source, func(name string, e os.DirEntry, err error) error {
+	var stats copyStats
+	var mu sync.Mutex
+	var workers sync.WaitGroup
+	var copyErr error
+	slots := make(chan struct{}, copyParallelism)
+	copyCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	walkErr := filepath.WalkDir(source, func(name string, e os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if err := ctx.Err(); err != nil {
+		if err := copyCtx.Err(); err != nil {
 			return err
 		}
 		rel, err := filepath.Rel(source, name)
@@ -260,61 +315,104 @@ func copyRoot(ctx context.Context, source, destination string) error {
 			}
 			return fmt.Errorf("runtime source ownership unavailable")
 		case st.Mode().IsRegular():
-			in, err := os.Open(name)
-			if err != nil {
-				return err
+			select {
+			case slots <- struct{}{}:
+			case <-copyCtx.Done():
+				return copyCtx.Err()
 			}
-			out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, st.Mode().Perm())
-			if err != nil {
-				in.Close()
-				return err
-			}
-			_, err = io.Copy(out, contextReader{ctx: ctx, Reader: in})
-			in.Close()
-			if err == nil {
-				err = out.Sync()
-			}
-
-			closeErr := out.Close()
-			if err != nil {
-				return err
-			}
-			if closeErr != nil {
-				return closeErr
-			}
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				defer func() { <-slots }()
+				copied, err := copyRegularFile(copyCtx, name, target, st, syncFile)
+				mu.Lock()
+				stats.files += copied.files
+				stats.bytes += copied.bytes
+				stats.readWrite += copied.readWrite
+				stats.fileSync += copied.fileSync
+				if err != nil && copyErr == nil {
+					copyErr = err
+					cancel()
+				}
+				mu.Unlock()
+			}()
+			return nil
 		default:
 			return fmt.Errorf("runtime special file %s", rel)
 		}
-		stat, ok := st.Sys().(*syscall.Stat_t)
-		if !ok {
-			return fmt.Errorf("runtime source ownership unavailable")
-		}
-		if err := os.Chown(target, int(stat.Uid), int(stat.Gid)); err != nil {
-			return err
-		}
-		if err := os.Chmod(target, st.Mode()&(os.ModePerm|os.ModeSticky)); err != nil {
-			return err
-		}
-		return os.Chtimes(target, st.ModTime(), st.ModTime())
 	})
-	if err != nil {
-		return err
+	if walkErr != nil {
+		cancel()
+	}
+	workers.Wait()
+	if walkErr != nil {
+		if copyErr != nil && errors.Is(walkErr, context.Canceled) && ctx.Err() == nil {
+			return stats, copyErr
+		}
+		return stats, errors.Join(walkErr, copyErr)
+	}
+	if copyErr != nil {
+		return stats, copyErr
+	}
+	if err := ctx.Err(); err != nil {
+		return stats, err
 	}
 	for i := len(directories) - 1; i >= 0; i-- {
 		d := directories[i]
 		stat, ok := d.info.Sys().(*syscall.Stat_t)
 		if !ok {
-			return fmt.Errorf("runtime directory ownership unavailable")
+			return stats, fmt.Errorf("runtime directory ownership unavailable")
 		}
 		if err := os.Chown(d.path, int(stat.Uid), int(stat.Gid)); err != nil {
-			return err
+			return stats, err
 		}
 		if err := os.Chmod(d.path, d.info.Mode()&(os.ModePerm|os.ModeSetuid|os.ModeSetgid|os.ModeSticky)); err != nil {
-			return err
+			return stats, err
 		}
 		if err := os.Chtimes(d.path, d.info.ModTime(), d.info.ModTime()); err != nil {
-			return err
+			return stats, err
 		}
 	}
-	return nil
+	return stats, nil
+}
+
+func copyRegularFile(ctx context.Context, name, target string, st os.FileInfo, syncFile func(*os.File) error) (copyStats, error) {
+	var stats copyStats
+	in, err := os.Open(name)
+	if err != nil {
+		return stats, err
+	}
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, st.Mode().Perm())
+	if err != nil {
+		in.Close()
+		return stats, err
+	}
+	started := time.Now()
+	stats.bytes, err = io.Copy(out, contextReader{ctx: ctx, Reader: in})
+	stats.files++
+	stats.readWrite = time.Since(started)
+	in.Close()
+	if err == nil {
+		started = time.Now()
+		err = syncFile(out)
+		stats.fileSync = time.Since(started)
+	}
+	closeErr := out.Close()
+	if err != nil {
+		return stats, err
+	}
+	if closeErr != nil {
+		return stats, closeErr
+	}
+	stat, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return stats, fmt.Errorf("runtime source ownership unavailable")
+	}
+	if err := os.Chown(target, int(stat.Uid), int(stat.Gid)); err != nil {
+		return stats, err
+	}
+	if err := os.Chmod(target, st.Mode()&(os.ModePerm|os.ModeSticky)); err != nil {
+		return stats, err
+	}
+	return stats, os.Chtimes(target, st.ModTime(), st.ModTime())
 }

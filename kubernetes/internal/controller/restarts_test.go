@@ -205,6 +205,28 @@ func TestRestartGlobalConcurrencyAndExpiredSlotRelease(t *testing.T) {
 		t.Fatal("expired rollout retained global slot")
 	}
 }
+func TestRestartQueuedSlotWaitDoesNotExpireUnpatchedIntent(t *testing.T) {
+	f := restartSetup(t)
+	d := f.deployment(t, "api")
+	f.image.Status.Restarts.Workloads = []api.WorkloadRestart{{Kind: "Deployment", Name: d.Name, Namespace: d.Namespace, UID: d.UID, InventoryUID: f.image.UID, Generation: f.image.Status.Generation, Phase: "Pending", Reason: "RestartPatchFailed", StartedAt: timePtr(f.now)}}
+	other := f.image.DeepCopy()
+	other.Name = "java-21"
+	other.UID = "other-epoch"
+	other.ResourceVersion = ""
+	other.Status.Restarts.Workloads = []api.WorkloadRestart{{Kind: "Deployment", Name: "other", Namespace: "apps", UID: "other-workload", InventoryUID: other.UID, Generation: other.Status.Generation, Phase: "Rolling", Reason: "RestartProgressing", StartedAt: timePtr(f.now)}}
+	if err := f.engine.Client.Create(context.Background(), other); err != nil {
+		t.Fatal(err)
+	}
+	f.run(t)
+	if f.patches != 0 || f.record(t, d.UID).Phase != "Pending" {
+		t.Fatal("cluster concurrency limit exceeded")
+	}
+	f.now = f.now.Add(11 * time.Minute)
+	f.run(t)
+	if r := f.record(t, d.UID); f.patches != 1 || r.Phase != "Rolling" {
+		t.Fatalf("slot wait expired unpatched restart intent: patches=%d %+v", f.patches, r)
+	}
+}
 func TestRestartColdAndExcludedPodDeadlineDeferredThenRecovery(t *testing.T) {
 	for _, excluded := range []bool{false, true} {
 		t.Run(fmt.Sprint(excluded), func(t *testing.T) {
@@ -259,6 +281,35 @@ func TestRestartNativeDeadlineFailsAndReleasesSlot(t *testing.T) {
 	f.run(t)
 	if f.record(t, d.UID).Phase != "Failed" || f.record(t, next.UID).Phase != "Rolling" || f.patches != 2 {
 		t.Fatal("native deadline did not free slot")
+	}
+}
+
+func TestRestartAdmissionDeniedReplacementDefersAndReleasesSlot(t *testing.T) {
+	f := restartSetup(t)
+	d := f.deployment(t, "a-bound-excluded")
+	next := f.deployment(t, "z-next")
+	f.run(t)
+	ctx := context.Background()
+	_ = f.engine.Client.Get(ctx, client.ObjectKeyFromObject(d), d)
+	d.Status.ObservedGeneration = d.Generation
+	d.Status.Conditions = []appsv1.DeploymentCondition{
+		{Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue, Reason: "FailedCreate",
+			Message: `admission webhook "pods.brewlet.sh" denied the request: NoCompatibleRuntime: bound node does not offer every selected runtime`},
+		{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded", Message: "timed out"},
+	}
+	_ = f.engine.Client.Status().Update(ctx, d)
+	f.run(t)
+	r := f.record(t, d.UID)
+	if r.Phase != "Deferred" || r.Reason != "RestartDeferred" || r.CompletedAt != nil || !strings.Contains(r.Message, "NoCompatibleRuntime") {
+		t.Fatalf("runtime admission denial reported as rollout failure: %+v", r)
+	}
+	if f.record(t, next.UID).Phase != "Rolling" || f.patches != 2 {
+		t.Fatal("admission-denied deferral retained rollout slot")
+	}
+	f.healthyDeployment(t, d)
+	f.run(t)
+	if f.record(t, d.UID).Phase != "Complete" || f.patches != 2 {
+		t.Fatal("recovery after admission denial repatched or was not observed")
 	}
 }
 

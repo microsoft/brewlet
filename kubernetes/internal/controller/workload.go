@@ -27,6 +27,10 @@ type restartWorkload struct {
 	onDelete      bool
 	complete      bool
 	nativeFailure string
+	// admissionDenied holds a ReplicaFailure caused by Brewlet pod admission
+	// refusing a replacement for lack of a compatible runtime, such as a Pod
+	// bound to a node excluded from the rotation.
+	admissionDenied string
 }
 
 func templateUsesRuntime(template *corev1.PodTemplateSpec, id string) (bool, error) {
@@ -78,6 +82,10 @@ func describeWorkload(obj client.Object) (restartWorkload, error) {
 					if w.nativeFailure == "" {
 						w.nativeFailure = "ProgressDeadlineExceeded"
 					}
+				}
+				if c.Type == appsv1.DeploymentReplicaFailure && c.Status == corev1.ConditionTrue &&
+					strings.Contains(c.Message, `"pods.brewlet.sh"`) && strings.Contains(c.Message, "NoCompatibleRuntime") {
+					w.admissionDenied = c.Message
 				}
 			}
 		}

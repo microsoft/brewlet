@@ -30,15 +30,18 @@ import re
 import time
 import uuid
 
-from harness import API, Failure, OWNER, STORE, require, require_owned, validate_run_id
+from harness import (API, INVENTORY_BYPASS, Failure, OWNER, STORE, require, require_owned,
+                     validate_run_id)
 
 
 PREFIXES = ("epoch", "idle", "cold", "recovery")
 IDLE_TTL = 30
+IDLE_ADVERTISEMENT_GRACE = 30
 RETAIN_SECONDS = 12
 CID = re.compile(r"[0-9a-f]{64}")
 UID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,127}")
 MAIN = "import time; time.sleep(1800)"
+ORPHAN_CONTAINER = "life-orphan"
 
 
 def fixture_id(run_id, purpose):
@@ -376,7 +379,7 @@ class Lifecycle:
                     "inventory was not genuinely finalized")
             del self.h.owned[key]
         obj = self.h.apply({"apiVersion": API, "kind": "RuntimeImage",
-            "metadata": {"name": rid},
+            "metadata": {"name": rid, "labels": {INVENTORY_BYPASS: rid}},
             "spec": {"source": {"image": self.h.runtime_images["python"][revision]},
                      "user": {"uid": 65532, "gid": 65532}}})
         self.inventories[rid] = {"uid": obj["metadata"]["uid"], "deleted": False}
@@ -410,10 +413,13 @@ class Lifecycle:
 
     def pod(self, rid, suffix, *, pin=None):
         name = "life-" + suffix + "-" + self.h.run_id
-        obj = self.h.pod(name, "python", bound=True, pin=pin)
+        obj = self.h.pod(name, "python", bound=True)
+        # Selection and pins are keyed by the dedicated runtime ID, not the fixture's.
         obj["metadata"]["annotations"]["runtime-image.brewlet.sh/app"] = rid
+        if pin is not None:
+            obj["metadata"]["annotations"]["runtime-generation.brewlet.sh/" + rid] = json.dumps(pin)
         container = obj["spec"]["containers"][0]
-        container.update(args=["python3", "-c", MAIN], imagePullPolicy="IfNotPresent")
+        container.update(args=["-c", MAIN], imagePullPolicy="IfNotPresent")
         container.pop("readinessProbe", None)
         self.h.apply(obj)
         self.pods[name] = self.h.owned[("pod", self.h.namespace, name)]
@@ -448,6 +454,34 @@ class Lifecycle:
         self.h.delete("runtimeimage", rid)
         self.h.wait("real provisioner revocation tombstone", lambda: self.auth(rid).get("revoked"))
 
+    def revoke_generation(self, rid, identity):
+        # Nodes retain every authorized, unrevoked generation for pinned rollbacks,
+        # so a drained retired generation is collectable only once it is revoked.
+        self.guard()
+        require(epoch(identity)[0] == rid
+                and identity["inventoryUID"] == self.inventories[rid]["uid"],
+                "generation revocation is not scoped to the recorded inventory UID")
+        generation = identity["generation"]
+        def append(current):
+            revoked = current["spec"].setdefault("revokedGenerations", [])
+            if generation not in revoked:
+                revoked.append(generation)
+            return current
+        self.replace_owned("runtimeimage", rid, self.inventories[rid]["uid"], append)
+        self.h.wait("real node revocation of generation " + str(generation), lambda:
+            generation in self.auth(rid).get("revokedGenerations", []))
+
+    def refused_deletion(self, rid, pod):
+        response = self.h.kubectl(
+            "delete", "--raw", f"/apis/{API}/runtimeimages/{rid}", "-f", "-",
+            input=json.dumps({"apiVersion": "v1", "kind": "DeleteOptions", "dryRun": ["All"]}),
+            check=False)
+        require(response.returncode != 0 and "RuntimeImageReferenced" in response.stderr
+                and f"Pod {self.h.namespace}/{pod}" in response.stderr,
+                "API server did not refuse deleting an inventory pinned by a live Pod")
+        require(not self.h.get("runtimeimage", rid)["metadata"].get("deletionTimestamp"),
+                "refused inventory deletion still started finalization")
+
     def finalize(self, rid, old):
         require(epoch(old)[0] == rid and old["inventoryUID"] == self.inventories[rid]["uid"],
                 "cleanup is not scoped to the recorded inventory UID")
@@ -464,7 +498,13 @@ class Lifecycle:
         name = self.pod(rid, "epoch-old")
         obj, lease = self.ready(name)
         old = lease["runtime"]
-        self.revoke(rid)
+        self.refused_deletion(rid, name)
+        # Bound and bypass reference admission to prove the lease still blocks cleanup.
+        self.h.bypass_inventory_admission(rid)
+        try:
+            self.revoke(rid)
+        finally:
+            self.h.restore_inventory_admission()
         started = time.monotonic()
         while time.monotonic() - started < RETAIN_SECONDS:
             inventory = self.h.get("runtimeimage", rid)
@@ -477,9 +517,11 @@ class Lifecycle:
             require(self.exists(root_path(old) + "/rootfs"), "live leased root was collected")
             self.h.exec(name, ["python3", "-c", "print('lease-alive')"])
             time.sleep(2)
-        self.h.record("inventory deletion is blocked by a real UID-bound task lease",
+        self.h.record("admission refuses pinned inventory deletion; a bypassed deletion is "
+                      "still blocked by a real UID-bound task lease",
                       {"inventoryUID": old["inventoryUID"], "lease": lease,
-                       "podUID": obj["metadata"]["uid"]}, ["INV-05", "LEASE-01"])
+                       "podUID": obj["metadata"]["uid"], "deletionDenied": True},
+                      ["INV-05", "LEASE-01"])
         self.drain_pod(name, lease)
         self.finalize(rid, old)
         self.h.record("inventory deletion genuinely cleans roots and finalizes after drain",
@@ -624,7 +666,8 @@ class Lifecycle:
             self.h.exec(name, ["python3", "-c", "print('old-task-survived-expiry')"])
             self.h.bypass_admission()
             try:
-                rejected = self.pod(rid, "expired-bound")
+                # The shim requires a pin before it reports the expired authorization.
+                rejected = self.pod(rid, "expired-bound", pin=pin(lease["runtime"]))
                 self.h.no_start(rejected, "RuntimeImageAuthorizationExpired", timeout=180)
                 self.pods.pop(rejected)
             finally:
@@ -657,6 +700,7 @@ class Lifecycle:
         self.drain_pod(recovered_name, recovered_lease)
         maintenance = self.reconnect_and_worker_recovery(name, obj, lease)
         self.drain_pod(name, lease)
+        self.revoke_generation(rid, lease["runtime"])
         self.h.wait("real production GC collects the drained retired generation", lambda:
             not self.exists(root_path(lease["runtime"])))
         require(self.mounts_gone(lease["runtime"]),
@@ -667,7 +711,7 @@ class Lifecycle:
                 "generation GC removed or changed the current approved runtime")
         require(not self.auth(rid).get("revoked"),
                 "retired generation GC was actually inventory revocation cleanup")
-        self.h.record("positive real GC grace retains recovered live leases then collects after actual drain",
+        self.h.record("positive real GC grace retains recovered live leases then collects a revoked generation after actual drain",
                       {"retired": lease["runtime"], "current": current,
                        "maintenance": maintenance, "oldRootGone": True}, ["LEASE-01", "LEASE-02"])
         self.revoke(rid)
@@ -844,6 +888,70 @@ class Lifecycle:
     def worker_if_running(self, predecessor=None):
         return self.worker(allow_starting=True, predecessor=predecessor)
 
+    def warm_on_demand(self, rid, eager, profile_generation, name, lease):
+        require(self.exists(root_path(eager) + "/rootfs")
+                and epoch(self.current(rid)) == epoch(eager),
+                "Eager to OnDemand removed an existing installation")
+        validate_lease(self.h.lease(self.h.get("pod", name, self.h.namespace)),
+                       eager, lease["taskID"])
+        detail = self.h.advertised(rid, "ready", eager["generation"])
+        if (not detail or detail.get("install") != "OnDemand"
+                or detail.get("installed") is not True
+                or detail.get("inventoryUID") != eager["inventoryUID"]
+                or detail.get("digest") != eager["sourceDigest"]):
+            return False
+        auth = self.auth(rid)
+        if (auth.get("profileGeneration") != profile_generation
+                or auth.get("install") != "OnDemand" or auth.get("state") != "ready"
+                or auth.get("revoked") is not False
+                or timestamp(auth.get("expiresAt")) <= datetime.now(timezone.utc)
+                or epoch(auth) != epoch(eager) or auth.get("digest") != eager["sourceDigest"]):
+            return False
+        return detail
+
+    def hold_idle_runtime(self, rid, name, lease):
+        identity = lease["runtime"]
+        end = time.monotonic() + IDLE_TTL + 5
+        withdrawn_at = None
+        withdrawals = 0
+        while time.monotonic() < end or withdrawn_at is not None:
+            require(self.exists(root_path(identity) + "/rootfs"),
+                    "idle TTL removed the root of a genuinely leased runtime")
+            validate_lease(self.h.lease(self.h.get("pod", name, self.h.namespace)),
+                           identity, lease["taskID"])
+            node = self.h.node_snapshot()
+            metadata = node["metadata"]
+            inventory = json.loads(metadata.get("annotations", {}).get(
+                "brewlet.sh/runtime-images", "{}"))
+            require(isinstance(inventory, dict), "node runtime inventory is not an object")
+            detail = inventory.get(rid, {})
+            require(isinstance(detail, dict), "leased runtime inventory is not an object")
+            label = metadata.get("labels", {}).get("brewlet.sh/runtime." + rid)
+            observation = {"label": label, "install": detail.get("install"),
+                           "state": detail.get("state"), "installed": detail.get("installed"),
+                           "inventoryUID": detail.get("inventoryUID"),
+                           "generation": detail.get("generation"), "digest": detail.get("digest")}
+            expected = {"install": "OnDemand", "state": "ready", "installed": True,
+                        "inventoryUID": identity["inventoryUID"],
+                        "generation": identity["generation"], "digest": identity["sourceDigest"]}
+            require(all(observation[key] == value for key, value in expected.items())
+                    and observation["installed"] is True and label in (None, "ready"),
+                    "leased runtime advertisement changed: " + json.dumps(observation, sort_keys=True))
+            now = time.monotonic()
+            if withdrawn_at is not None:
+                require(now - withdrawn_at < IDLE_ADVERTISEMENT_GRACE,
+                        "leased runtime readiness was not confirmed within the grace period: "
+                        + json.dumps(observation, sort_keys=True))
+            if label == "ready":
+                withdrawn_at = None
+            else:
+                # Mutability probing briefly removes the label without changing inventory.
+                if withdrawn_at is None:
+                    withdrawn_at = now
+                    withdrawals += 1
+            time.sleep(2)
+        return withdrawals
+
     def on_demand(self):
         cold = self.inventory("cold")
         require(not self.exists(f"{STORE}/{cold}/current"), "cold ID was preinstalled")
@@ -870,20 +978,14 @@ class Lifecycle:
         self.edit_profile({cold: None})
         rid = self.inventory("idle", install="Eager")
         eager = self.current(rid)
-        self.edit_profile({rid: {"id": rid, "install": "OnDemand", "idleTTL": str(IDLE_TTL) + "s"}})
-        require(self.h.advertised(rid, "ready")
-                and epoch(self.current(rid)) == epoch(eager),
-                "Eager to OnDemand removed an existing installation")
         name = self.pod(rid, "idle-held")
         _, lease = self.ready(name)
-        started = time.monotonic()
-        while time.monotonic() - started < IDLE_TTL + 5:
-            require(self.exists(root_path(lease["runtime"]) + "/rootfs")
-                    and self.h.advertised(rid, "ready"),
-                    "idle TTL collected a genuinely leased runtime")
-            validate_lease(self.h.lease(self.h.get("pod", name, self.h.namespace)),
-                           lease["runtime"], lease["taskID"])
-            time.sleep(2)
+        validate_lease(lease, eager, lease["taskID"])
+        profile_generation = self.edit_profile(
+            {rid: {"id": rid, "install": "OnDemand", "idleTTL": str(IDLE_TTL) + "s"}})
+        self.h.wait("warm OnDemand authorization and advertisement for the new profile generation", lambda:
+            self.warm_on_demand(rid, eager, profile_generation, name, lease))
+        withdrawals = self.hold_idle_runtime(rid, name, lease)
         self.drain_pod(name, lease)
         drained = time.monotonic()
         idle_since = timestamp(self.read(f"{STORE}/{rid}/usage.json")["idleSince"])
@@ -898,7 +1000,8 @@ class Lifecycle:
         installed = self.current(rid)
         require(epoch(installed) == epoch(eager), "mode switch changed inventory identity")
         self.h.record("mode transitions retain warm roots; idle TTL respects real leases and reinstalls eagerly",
-                      {"identity": eager, "idleTTLSeconds": IDLE_TTL,
+                      {"identity": eager, "idleTTLSeconds": IDLE_TTL, "profileGeneration": profile_generation,
+                       "temporaryAdvertisementWithdrawals": withdrawals,
                        "realDrainToReclaimSeconds": time.monotonic() - drained}, ["OD-06"])
         self.revoke(rid)
         self.finalize(rid, installed)
@@ -945,10 +1048,14 @@ class Lifecycle:
         # teardown. The sandbox UID is invocation-owned CRI metadata, not a
         # fabricated Kubernetes object, lease, or cleanup receipt.
         sandbox_uid = str(uuid.uuid4())
+        # Selection is keyed by container name and the shim requires a per-ID pin;
+        # without both, the container would bypass Brewlet entirely.
         sandbox = {"metadata": {"name": "life-cri-" + self.h.run_id,
                                "namespace": self.h.namespace, "uid": sandbox_uid, "attempt": 0},
                    "log_directory": "/var/log/life-" + self.h.run_id,
-                   "annotations": {"runtime-image.brewlet.sh/app": rid},
+                   "annotations": {
+                       "runtime-image.brewlet.sh/" + ORPHAN_CONTAINER: rid,
+                       "runtime-generation.brewlet.sh/" + rid: json.dumps(pin(self.current(rid)))},
                    "linux": {"cgroup_parent": "system.slice",
                              "security_context": {"namespace_options": {"network": 2, "pid": 0}}}}
         initial = self.h.initial["python"]["pod"]
@@ -958,20 +1065,20 @@ class Lifecycle:
                   if s.get("name") == "app" and "running" in s.get("state", {})]
         require(len(images) == 1 and re.fullmatch(r"sha256:[0-9a-f]{64}", images[0]),
                 "actual kubelet-resolved CRI image-config identity unavailable")
-        config = {"metadata": {"name": "life-orphan", "attempt": 0},
+        config = {"metadata": {"name": ORPHAN_CONTAINER, "attempt": 0},
                   "image": {"image": images[0], "user_specified_image": self.h.app_images["python"]},
                   "labels": {"io.kubernetes.pod.uid": sandbox_uid,
                              "io.kubernetes.pod.namespace": self.h.namespace,
                              "io.kubernetes.pod.name": sandbox["metadata"]["name"],
-                             "io.kubernetes.container.name": "life-orphan"},
-                  "args": ["python3", "-c", MAIN],
+                             "io.kubernetes.container.name": ORPHAN_CONTAINER},
+                  "args": ["-c", MAIN],
                   "envs": [{"key": "PYTHONPATH", "value": "/app/dependencies"}],
                   "log_path": "orphan.log",
                   "linux": {"resources": {"memory_limit_in_bytes": 256 * 1024 * 1024,
                                          "cpu_period": 100000, "cpu_quota": 50000},
                             "security_context": {
                       "run_as_user": {"value": 65532}, "run_as_group": {"value": 65532},
-                      "no_new_privs": True, "capabilities": {"drop_capabilities": ["ALL"]}}}}
+                      "readonly_rootfs": True, "no_new_privs": True, "capabilities": {"drop_capabilities": ["ALL"]}}}}
         sandbox_path = self.cri_file("sandbox.json", sandbox)
         config_path = self.cri_file("container.json", config)
         self.guard()

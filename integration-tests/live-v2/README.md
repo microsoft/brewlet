@@ -617,8 +617,18 @@ The default run fails on any missing protocol, reason, transition or evidence:
   application code.
 * Dedicated lifecycle IDs exercise same-name inventory recreation, genuine
   five-minute authorization expiry while renewal is stopped, cold rotation,
-  idle/mode transitions and task/exec lease retention. Dedicated controller
+  idle/mode transitions and task/exec lease retention. The idle test holds a
+  real Eager lease through the OnDemand transition and waits for the new profile
+  generation's authorization and advertisement. It checks the root and lease
+  throughout the TTL, permitting only a bounded missing-label interval with
+  unchanged ready inventory during capability mutability probing.
+  Dedicated controller
   workloads exercise restart opt-ins, native strategies, pacing and deadlines.
+  Positive rollout cases wait for the owned node to participate with both
+  current runtime targets and usable scheduling capacity: a completed rotation
+  that fenced and excluded that node is not sufficient. Recovery has a
+  separate bounded wait of up to three times `--timeout`, capped at 30 minutes;
+  excluded-node negative cases retain their existing semantics.
   Cleanup hooks induce a real resourceVersion conflict during the production
   claim-release update; synthetic Node API tests are not replacement-host proof.
 * A real TLS Kubernetes admission interceptor refuses node label

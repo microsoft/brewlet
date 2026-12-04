@@ -354,7 +354,7 @@ def request_empty_profile_deletion(h, name, uid, valid_spec, *, fixture="empty-p
             return (current,)
         try:
             return (h.replace_inventory_spec(current, copy.deepcopy(valid_spec)),)
-        except Failure as error:
+        except RuntimeError as error:
             if "(Conflict)" not in str(error):
                 raise
             return False

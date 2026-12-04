@@ -50,8 +50,12 @@ func TestRuntimeCopyNeverTraversesAnImageSymlinkIntoHostFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(source, "payload"), []byte("image bytes"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyRoot(context.Background(), source, destination); err != nil {
+	stats, err := copyRoot(context.Background(), source, destination)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if stats.files != 1 || stats.bytes != int64(len("image bytes")) {
+		t.Fatal("copy metrics must count regular file bytes without counting symlinks", stats)
 	}
 	link, err := os.Readlink(filepath.Join(destination, "link"))
 	if err != nil || link != outside {
@@ -90,7 +94,7 @@ func TestRuntimeCopyRejectsUnsafeEntriesWithoutSanitizingThem(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := copyRoot(context.Background(), source, destination); err == nil {
+			if _, err := copyRoot(context.Background(), source, destination); err == nil {
 				t.Fatal("unsafe source entry copied or silently sanitized")
 			}
 			if _, err := os.Lstat(filepath.Join(destination, "unsafe")); !os.IsNotExist(err) {

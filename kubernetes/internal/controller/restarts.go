@@ -293,6 +293,10 @@ func (e *RestartEngine) Reconcile(ctx context.Context, im *api.RuntimeImage) err
 				e.outcome(w, s, "Complete", "RestartComplete", "workload controller reports availability and no running pod is observed or presumed on an older runtime generation")
 				continue
 			}
+			if w.admissionDenied != "" && (w.nativeFailure != "" || e.expired(*s)) {
+				e.outcome(w, s, "Deferred", "RestartDeferred", "replacement Pod admission refused for lack of a compatible runtime (for example, a Pod bound to an excluded node): "+w.admissionDenied)
+				continue
+			}
 			if w.nativeFailure != "" {
 				e.outcome(w, s, "Failed", "RestartFailed", "Deployment progress deadline exceeded: "+w.nativeFailure)
 				continue
@@ -327,6 +331,7 @@ func (e *RestartEngine) Reconcile(ctx context.Context, im *api.RuntimeImage) err
 			continue
 		}
 		if !allowPatches {
+			s.StartedAt = nil
 			e.outcome(w, s, "Pending", "RestartPending", "rotation participant set is converging; new restart patches are withheld")
 			continue
 		}
@@ -341,6 +346,9 @@ func (e *RestartEngine) Reconcile(ctx context.Context, im *api.RuntimeImage) err
 				limit = 5
 			}
 			if slots >= limit {
+				// The progress deadline bounds a reserved rollout; time queued for a
+				// slot, including after a failed patch released one, is not charged.
+				s.StartedAt = nil
 				e.outcome(w, s, "Pending", "RestartPending", "waiting for a cluster-wide rollout slot")
 				continue
 			}
@@ -382,6 +390,7 @@ func (e *RestartEngine) Reconcile(ctx context.Context, im *api.RuntimeImage) err
 				limit = 5
 			}
 			if used > limit {
+				s.StartedAt = nil
 				e.outcome(fresh, s, "Pending", "RestartPending", "controller settings changed; waiting for a global rollout slot")
 				continue
 			}

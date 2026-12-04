@@ -79,6 +79,46 @@ def pin_for(image):
     return dict(rollout_for(image), digest=image["status"]["digest"])
 
 
+def rotation_capacity(node, images, node_uid, profile_uid, arch, run_id):
+    metadata = node["metadata"]
+    labels = metadata.get("labels", {})
+    spec = node.get("spec", {})
+    if (metadata.get("uid") != node_uid or metadata.get("deletionTimestamp")
+            or spec.get("unschedulable")
+            or any(t.get("effect") in ("NoSchedule", "NoExecute") for t in spec.get("taints", []))
+            or labels.get("brewlet.sh/owner-uid") != profile_uid
+            or labels.get("brewlet.sh/owner-node-uid") != node_uid
+            or labels.get("brewlet.sh/runtime") != "ready"
+            or labels.get("brewlet.test/pool") != run_id
+            or labels.get("kubernetes.io/arch") != arch
+            or not any(c.get("type") == "Ready" and c.get("status") == "True"
+                       for c in node.get("status", {}).get("conditions", []))):
+        return False
+    inventory = json.loads(metadata.get("annotations", {}).get("brewlet.sh/runtime-images", "{}"))
+    for image in images:
+        target = pin_for(image)
+        status = image["status"]
+        rotation = status.get("rotation", {})
+        local = inventory.get(target["id"], {})
+        if (labels.get("brewlet.sh/runtime." + target["id"]) != "ready"
+                or local.get("state") != "ready" or local.get("installed") is not True
+                or local.get("inventoryUID") != target["inventoryUID"]
+                or local.get("generation") != target["generation"]
+                or local.get("digest") != target["digest"]
+                or rotation.get("generation") != target["generation"]
+                or rotation.get("digest") != target["digest"]
+                or not any(row.get("uid") == node_uid
+                           and row.get("observedGeneration") == target["generation"]
+                           for row in rotation.get("participants", []))
+                or any(row.get("uid") == node_uid for row in rotation.get("excludedNodes", []))
+                or not status.get("rotationCompletedAt")
+                or not any(c.get("type") == "RotationComplete" and c.get("status") == "True"
+                           and c.get("observedGeneration") == image["metadata"]["generation"]
+                           for c in status.get("conditions", []))):
+            return False
+    return True
+
+
 def template_rollout(obj):
     annotations = obj["spec"]["template"].get("metadata", {}).get("annotations", {})
     runtime_id = annotations.get(RUNTIME + "app")
@@ -300,6 +340,31 @@ def blocked_pod_evidence(record, pods, target, excluded):
         require(genuine, "no genuine API waiting/excluded-node evidence for blocked pod")
         return blocked
     raise Failure("Deferred record lacks an actual matching blocked Pod UID")
+
+
+def admission_denied_evidence(record, workload, pods, target, excluded):
+    """Prove a bound replacement was refused by Brewlet admission, not bypassed."""
+    require(record and record.get("phase") == "Deferred"
+            and record.get("reason") == "RestartDeferred"
+            and "NoCompatibleRuntime" in record.get("message", ""),
+            "admission-refused rollout was not explicitly deferred")
+    node = workload.get("spec", {}).get("template", {}).get("spec", {}).get("nodeName")
+    require(node and any(n.get("name") == node and n.get("uid") for n in excluded),
+            "admission-refused replacement is not bound to an excluded Node")
+    denials = [c for c in workload.get("status", {}).get("conditions", [])
+               if c.get("type") == "ReplicaFailure" and c.get("status") == "True"
+               and '"pods.brewlet.sh"' in c.get("message", "")
+               and "NoCompatibleRuntime" in c.get("message", "")]
+    require(denials, "no genuine Brewlet admission denial for the bound replacement")
+    retained = []
+    for pod in pods:
+        pins = [json.loads(v) for k, v in pod["metadata"].get("annotations", {}).items()
+                if k.startswith(PIN)]
+        require(all(pin.get("generation") != target for pin in pins),
+                "a replacement pinned to the excluded target was admitted")
+        retained.append({"uid": pod["metadata"]["uid"], "node": pod.get("spec", {}).get("nodeName"),
+                         "pinnedGenerations": sorted(pin.get("generation") for pin in pins)})
+    return {"node": node, "denial": denials[0]["message"], "retainedPods": retained}
 
 
 def fixture_node(obj, run_id, expected_uid, live_node):
@@ -531,14 +596,23 @@ class ControlEdges:
         self.workloads[name] = self.h.apply(obj)
         return self.workloads[name]
 
-    def patch_workload(self, name, patch):
+    def patch_workload(self, name, patch, allow_rollout_triggers=False):
         require("status" not in patch, "acceptance must not write workload status")
         original = self.get_workload(name)
+        def spec(obj):
+            if not allow_rollout_triggers:
+                return obj["spec"], obj["metadata"].get("generation")
+            # The operator may still be installing a rotation trigger on an opted-in
+            # workload; only that concurrent write is tolerated.
+            value = copy.deepcopy(obj["spec"])
+            annotations = value["template"].get("metadata", {}).get("annotations", {})
+            for key in [k for k in annotations if k.startswith(ROLLOUT)]:
+                annotations.pop(key)
+            return value, None
         for attempt in range(6):
             obj = original if attempt == 0 else self.get_workload(name)
             require(obj["metadata"]["uid"] == original["metadata"]["uid"]
-                    and obj["metadata"].get("generation") == original["metadata"].get("generation")
-                    and obj["spec"] == original["spec"],
+                    and spec(obj) == spec(original),
                     "workload identity or spec changed during conditional patch")
             for field in ("annotations", "labels"):
                 for key in patch.get("metadata", {}).get(field, {}):
@@ -627,28 +701,77 @@ class ControlEdges:
                       self.h.owned[("runtimeimage", "", runtime_id)])
         return image
 
+    def record_rotation_diagnostics(self, runtime_id, image):
+        status = image.get("status", {})
+        self.h.result["controlAcceptance"].setdefault("rotationDiagnostics", {})[runtime_id] = {
+            "inventoryUID": image["metadata"]["uid"],
+            "objectGeneration": image["metadata"].get("generation"),
+            "status": {key: copy.deepcopy(status[key]) for key in (
+                "generation", "digest", "rotation", "rotationCompletedAt", "conditions")
+                if key in status}}
+
     def complete_rotation(self, runtime_id):
         def observed():
             image = self.image(runtime_id)
             status = image.get("status", {})
-            self.h.result["controlAcceptance"].setdefault("rotationDiagnostics", {})[runtime_id] = {
-                "inventoryUID": image["metadata"]["uid"],
-                "objectGeneration": image["metadata"].get("generation"),
-                "status": {key: copy.deepcopy(status[key]) for key in (
-                    "generation", "digest", "rotation", "rotationCompletedAt", "conditions")
-                    if key in status}}
+            self.record_rotation_diagnostics(runtime_id, image)
             return image if (status.get("rotationCompletedAt")
                              and status.get("rotation", {}).get("generation") == status.get("generation")
                              and any(c["type"] == "RotationComplete" and c["status"] == "True"
                                      for c in status.get("conditions", []))) else False
         try:
             return self.h.wait("controller RotationComplete " + runtime_id, observed)
-        except Failure:
+        except RuntimeError as error:
             try:
                 self.capture_provisioning_diagnostics()
+                self.capture_provisioner_errors()
+                self.capture_operator_errors(runtime_id)
             except Exception as diagnostic_error:
                 self.h.result["controlAcceptance"]["diagnosticFailure"] = str(diagnostic_error)
-            raise
+            acceptance = self.h.result["controlAcceptance"]
+            raise Failure(str(error) + "; diagnostics: " + json.dumps(
+                {key: acceptance.get(key) for key in (
+                    "rotationDiagnostics", "provisioningDiagnostics", "provisionerErrors",
+                    "operatorErrors", "diagnosticFailure")},
+                sort_keys=True, default=str)) from error
+
+    def wait_rotation_capacity(self, runtime_ids):
+        targets = {rid: pin_for(self.image(rid)) for rid in runtime_ids}
+        profile_uid = self.h.owned[("nodeprofile", "", self.h.profile)]
+
+        def observed():
+            images = [self.image(rid) for rid in runtime_ids]
+            for rid, image in zip(runtime_ids, images):
+                self.record_rotation_diagnostics(rid, image)
+            require(all(pin_for(image) == targets[image["metadata"]["name"]] for image in images),
+                    "approved rotation target changed while awaiting capacity")
+            return rotation_capacity(self.h.node_snapshot(), images, self.h.node_uid,
+                                     profile_uid, self.h.arch, self.h.run_id)
+
+        try:
+            # A completed rotation can exclude a stalled node. Give real
+            # provisioning time to recover before testing successful rollouts.
+            self.h.wait("owned node ready for completed rotations", observed,
+                        timeout=min(3 * self.h.timeout, 1800))
+        except RuntimeError as error:
+            from delivery import redact
+            acceptance = self.h.result["controlAcceptance"]
+            failures = []
+            for name, capture in (("provisioningDiagnostics", self.capture_provisioning_diagnostics),
+                                  ("provisionerErrors", self.capture_provisioner_errors),
+                                  ("operatorErrors", lambda: self.capture_operator_errors(runtime_ids[0]))):
+                try:
+                    capture()
+                except Exception as diagnostic_error:
+                    acceptance.pop(name, None)
+                    failures.append({"source": name, "error": redact(
+                        str(diagnostic_error), self.h.delivery.password)[:600]})
+            raise Failure(str(error) + "; diagnostics: " + json.dumps(
+                {"targets": targets, "rotationDiagnostics": acceptance.get("rotationDiagnostics"),
+                 "provisioningDiagnostics": acceptance.get("provisioningDiagnostics"),
+                 "provisionerErrors": acceptance.get("provisionerErrors"),
+                 "operatorErrors": acceptance.get("operatorErrors"),
+                 "diagnosticFailures": failures}, sort_keys=True, default=str)) from error
 
     def capture_provisioning_diagnostics(self):
         node = self.h.node_snapshot()
@@ -660,6 +783,17 @@ class ControlEdges:
             "nodeUID": metadata["uid"],
             "ownerUID": metadata.get("labels", {}).get("brewlet.sh/owner-uid"),
             "ownerNodeUID": metadata.get("labels", {}).get("brewlet.sh/owner-node-uid"),
+            "pool": metadata.get("labels", {}).get("brewlet.test/pool"),
+            "architecture": metadata.get("labels", {}).get("kubernetes.io/arch"),
+            "runtimeLabel": metadata.get("labels", {}).get("brewlet.sh/runtime"),
+            "runtimeLabels": {rid: metadata.get("labels", {}).get("brewlet.sh/runtime." + rid)
+                              for rid in self.ids},
+            "unschedulable": node.get("spec", {}).get("unschedulable", False),
+            "schedulingTaints": [{key: t.get(key) for key in ("key", "effect")}
+                                 for t in node.get("spec", {}).get("taints", [])
+                                 if t.get("effect") in ("NoSchedule", "NoExecute")],
+            "ready": any(c.get("type") == "Ready" and c.get("status") == "True"
+                         for c in node.get("status", {}).get("conditions", [])),
             "startupFences": [copy.deepcopy(t) for t in node.get("spec", {}).get("taints", [])
                               if t["key"] == FENCE],
             "runtimeInventory": {rid: copy.deepcopy(inventory.get(rid)) for rid in self.ids},
@@ -696,16 +830,127 @@ class ControlEdges:
                     or pod.get("spec", {}).get("nodeName") != self.h.node):
                 continue
             response = self.h.kubectl("-n", self.h.control_namespace, "logs",
-                pod["metadata"]["name"], "-c", "provisioner", "--tail=100", check=False)
+                pod["metadata"]["name"], "-c", "provisioner", "--tail=400", check=False)
+            lines = response.stdout.splitlines()
             observations.append({
                 "podUID": pod["metadata"]["uid"], "phase": pod.get("status", {}).get("phase"),
                 "logReadSucceeded": response.returncode == 0,
                 "errors": [redact(line, self.h.delivery.password)[:2000]
-                    for line in response.stdout.splitlines() if any(marker in line for marker in (
+                    for line in lines if any(marker in line for marker in (
                         "provision-error:", "runtime binding observation unavailable:",
-                        "staging reconciliation blocked:", "runtime collection blocked",
-                        "layer cache collection blocked:"))][-20:]})
+                        "staging reconciliation blocked:", "runtime-revocation-cleanup-deferred:",
+                        "runtime collection blocked",
+                        "layer cache collection blocked:"))][-20:],
+                "reconciliationTimings": [redact(line, self.h.delivery.password)[:500]
+                    for line in lines if "runtime-revocation-sweep:" in line][-16:],
+                # Install progress distinguishes a hung stage from a reconcile
+                # loop that never selects the new target.
+                "installStages": [redact(line, self.h.delivery.password)[:500]
+                    for line in lines if "runtime-install-stage" in line
+                    or "runtime-image-pull" in line][-16:]})
         self.h.result["controlAcceptance"]["provisionerErrors"] = observations
+
+    def capture_operator_errors(self, runtime_id):
+        from delivery import redact
+        response = self.h.kubectl("-n", self.h.control_namespace, "logs",
+            "deployment/brewlet-operator", "--tail=2000", check=False, timeout=40)
+        self.h.result["controlAcceptance"]["operatorErrors"] = {
+            "logReadSucceeded": response.returncode == 0,
+            "lines": [redact(line, self.h.delivery.password)[:1000]
+                for line in response.stdout.splitlines()
+                if "error" in line.lower() and (runtime_id in line or self.h.profile in line
+                                                or "RuntimeImage" in line or "NodeProfile" in line)][-25:]}
+
+    def restart_timeout_diagnostics(self, name, runtime_id):
+        from delivery import redact
+
+        acceptance = self.h.result["controlAcceptance"]
+        diagnostics = {
+            "workload": acceptance.get("workloadDiagnostics", {}).get(name),
+            "diagnosticFailures": [],
+        }
+
+        def message(value):
+            return redact(str(value or ""), self.h.delivery.password)[:600]
+
+        def capture(source, function):
+            try:
+                return function()
+            except Exception as error:
+                diagnostics["diagnosticFailures"].append({"source": source, "error": message(error)})
+                return None
+
+        pods = capture("pods", lambda: self.pods(name))
+        if pods is not None:
+            pods = sorted(pods, key=lambda p: p["metadata"].get("creationTimestamp", ""))[-10:]
+            diagnostics["pods"] = []
+            for pod in pods:
+                status = pod.get("status", {})
+                containers = []
+                for kind in ("initContainerStatuses", "containerStatuses", "ephemeralContainerStatuses"):
+                    for container in status.get(kind, [])[:4]:
+                        waiting = container.get("state", {}).get("waiting")
+                        terminated = container.get("lastState", {}).get("terminated")
+                        containers.append({
+                            "name": container.get("name"), "kind": kind, "ready": container.get("ready"),
+                            "waiting": ({"reason": waiting.get("reason"),
+                                         "message": message(waiting.get("message"))}
+                                        if waiting else None),
+                            "lastTermination": ({"reason": terminated.get("reason"),
+                                                 "message": message(terminated.get("message")),
+                                                 "exitCode": terminated.get("exitCode")}
+                                                if terminated else None),
+                        })
+                diagnostics["pods"].append({
+                    "uid": pod["metadata"]["uid"], "node": pod.get("spec", {}).get("nodeName"),
+                    "phase": status.get("phase"), "ready": pod_ready(pod),
+                    "pin": pod["metadata"].get("annotations", {}).get(PIN + runtime_id),
+                    "conditions": [
+                        {"type": c.get("type"), "status": c.get("status"), "reason": c.get("reason"),
+                         "message": message(c.get("message"))}
+                        for c in status.get("conditions", [])[:8]],
+                    "containers": containers,
+                })
+            events = capture("events", lambda: self.h.get("events", namespace=self.namespace)["items"])
+            if events is not None:
+                pod_uids = {p["metadata"]["uid"] for p in pods}
+                relevant = [e for e in events if e.get("involvedObject", {}).get("uid") in pod_uids]
+                relevant.sort(key=lambda e: e.get("lastTimestamp") or e.get("eventTime")
+                              or e.get("metadata", {}).get("creationTimestamp") or "")
+                diagnostics["events"] = [
+                    {"podUID": e["involvedObject"]["uid"], "reason": e.get("reason"),
+                     "message": message(e.get("message")), "count": e.get("count")}
+                    for e in relevant[-12:]]
+
+        image = capture("runtimeImage", lambda: self.image(runtime_id))
+        if image is not None:
+            status = image.get("status", {})
+            diagnostics["runtime"] = {key: copy.deepcopy(status[key]) for key in (
+                "generation", "rotation", "conditions", "taskObservations") if key in status}
+
+        node = capture("node", self.h.node_snapshot)
+        if node is not None:
+            diagnostics["node"] = {
+                "uid": node["metadata"]["uid"],
+                "unschedulable": node.get("spec", {}).get("unschedulable", False),
+                "taints": [{key: taint.get(key) for key in ("key", "value", "effect")}
+                           for taint in node.get("spec", {}).get("taints", [])[:20]],
+                "conditions": [
+                    {"type": c.get("type"), "status": c.get("status"), "reason": c.get("reason"),
+                     "message": message(c.get("message"))}
+                    for c in node.get("status", {}).get("conditions", [])[:12]],
+                "allocatable": {key: node.get("status", {}).get("allocatable", {}).get(key)
+                                for key in ("cpu", "memory", "pods")},
+            }
+
+        for key, function in (("provisioningDiagnostics", self.capture_provisioning_diagnostics),
+                              ("provisionerErrors", self.capture_provisioner_errors),
+                              ("operatorErrors", lambda: self.capture_operator_errors(runtime_id))):
+            failures = len(diagnostics["diagnosticFailures"])
+            capture(key, function)
+            if len(diagnostics["diagnosticFailures"]) == failures and key in acceptance:
+                diagnostics[key] = acceptance[key]
+        return redact(json.dumps(diagnostics, sort_keys=True, default=str), self.h.delivery.password)
 
     def assert_base_intact(self):
         for language, initial in self.h.initial.items():
@@ -909,6 +1154,7 @@ class ControlEdges:
                 ROLLOUT + old_rollout["id"]: json.dumps(old_rollout)}}}}})
         self.rotate(a, "after")
         self.rotate(b, "after")
+        self.wait_rotation_capacity(self.ids)
         self.complete_rotation(a)
         self.complete_rotation(b)
         # Disabled operator must not patch or replace old pods despite object opt-in.
@@ -941,7 +1187,16 @@ class ControlEdges:
                     return False
                 verify_restart(image, workload, self.old[name], after, row, expected=expected)
                 return image, workload, after, row
-            image, workload, after, row = self.h.wait("native restart outcome " + name, outcome)
+            try:
+                image, workload, after, row = self.h.wait("native restart outcome " + name, outcome)
+            except RuntimeError as error:
+                try:
+                    diagnostics = self.restart_timeout_diagnostics(name, rid)
+                except Exception as diagnostic_error:
+                    from delivery import redact
+                    diagnostics = "unavailable: " + redact(
+                        str(diagnostic_error), self.h.delivery.password)[:600]
+                raise Failure(str(error) + "; diagnostics: " + diagnostics) from error
             original = self.workloads[name]["spec"]
             strategy_key = "strategy" if workload["kind"] == "Deployment" else "updateStrategy"
             require(workload["spec"].get(strategy_key) == original.get(strategy_key),
@@ -1054,7 +1309,7 @@ class ControlEdges:
         self.h.record("new genuine rotation supersedes deferred target without resuming paused workload",
                       {"superseded": old, "latest": latest}, ["ROT-08"])
         for name in list(self.workloads):
-            self.patch_workload(name, {"metadata": {"annotations": {OPT_IN: "false"}}})
+            self.patch_workload(name, {"metadata": {"annotations": {OPT_IN: "false"}}}, allow_rollout_triggers=True)
 
     def pacing(self):
         # Both targets start on 'before'; both replacement probes refuse 'after'.
@@ -1073,6 +1328,7 @@ class ControlEdges:
             self.wait_ready(name)
         for rid in self.ids:
             self.rotate(rid, "after")
+        self.wait_rotation_capacity(self.ids)
         for rid in self.ids:
             self.complete_rotation(rid)
         self.enable(workload_deadline=deadline)
@@ -1112,8 +1368,30 @@ class ControlEdges:
             require(not any(r and r["phase"] == "Complete" for r in rows),
                     "unready application rollout was reported complete")
             time.sleep(1)
-        require(final is not None and saw_blocked_pending,
-                "did not prove a real globally queued rollout and deadline slot handoff")
+        if final is None or not saw_blocked_pending:
+            try:
+                self.capture_provisioner_errors()
+                pods = {}
+                for i in range(len(self.ids)):
+                    pods["pace-" + str(i)] = [{
+                        "name": p["metadata"]["name"],
+                        "rollout": any(key.startswith(ROLLOUT) for key in
+                                       p.get("metadata", {}).get("annotations", {})),
+                        "phase": p.get("status", {}).get("phase"),
+                        "ready": pod_ready(p),
+                        "conditions": [{k: c.get(k) for k in ("type", "status", "reason")}
+                                       for c in p.get("status", {}).get("conditions", [])],
+                        "waiting": [c.get("state", {}).get("waiting", {}).get("reason")
+                                    for c in p.get("status", {}).get("containerStatuses", [])]}
+                        for p in self.pods("pace-" + str(i))]
+                self.h.result["controlAcceptance"]["pacingPods"] = pods
+            except Exception as diagnostic_error:
+                self.h.result["controlAcceptance"]["diagnosticFailure"] = str(diagnostic_error)
+            acceptance = self.h.result["controlAcceptance"]
+            raise Failure("did not prove a real globally queued rollout and deadline slot handoff; "
+                          "diagnostics: " + json.dumps({key: acceptance.get(key) for key in (
+                              "pacingDiagnostics", "pacingPods", "provisionerErrors",
+                              "diagnosticFailure")}, sort_keys=True, default=str))
         ordered = sorted(final, key=lambda r: timestamp(r["startedAt"]))
         require(timestamp(ordered[1]["startedAt"]) - timestamp(ordered[0]["startedAt"])
                 >= deadline - 1, "second global slot started before first deadline expired")
@@ -1121,7 +1399,7 @@ class ControlEdges:
             require(row["reason"] == "RestartFailed"
                     and "progress deadline" in row.get("message", "").lower()
                     and not row.get("completedAt"), "timeout was counted as completed restart")
-            self.patch_workload("pace-" + str(i), {"metadata": {"annotations": {OPT_IN: "false"}}})
+            self.patch_workload("pace-" + str(i), {"metadata": {"annotations": {OPT_IN: "false"}}}, allow_rollout_triggers=True)
         self.h.record("cluster-wide maxConcurrent=1 across two runtime IDs; real unready rollouts time out",
                       {"deadlineSeconds": deadline, "sampleCount": len(self.pacing_samples),
                        "final": final, "notAContinuousAPIAudit": True},
@@ -1153,26 +1431,62 @@ class ControlEdges:
                 row = restart_record(im, workload)
                 if not row or row["phase"] != "Deferred":
                     return False
-                diagnostic = blocked_pod_evidence(row, self.pods("bound-excluded"),
-                                                  im["status"]["generation"],
-                                                  im["status"]["rotation"].get("excludedNodes", []))
+                pods = self.pods("bound-excluded")
+                target = im["status"]["generation"]
+                excluded_nodes = im["status"]["rotation"].get("excludedNodes", [])
+                if "NoCompatibleRuntime" in row.get("message", ""):
+                    return row, admission_denied_evidence(row, workload, pods, target, excluded_nodes)
+                diagnostic = blocked_pod_evidence(row, pods, target, excluded_nodes)
                 return row, diagnostic
-            row, diagnostic = self.h.wait("real bound replacement blocked/deferred on excluded Node",
-                                          deferred)
+            try:
+                row, diagnostic = self.h.wait("real bound replacement blocked/deferred on excluded Node",
+                                              deferred)
+            except RuntimeError as error:
+                im, workload = self.image(rid), self.get_workload("bound-excluded")
+                pods = [{"uid": p["metadata"]["uid"], "name": p["metadata"]["name"],
+                         "node": p.get("spec", {}).get("nodeName"),
+                         "phase": p.get("status", {}).get("phase"),
+                         "pin": p["metadata"].get("annotations", {}).get(PIN + rid),
+                         "containerStatuses": p.get("status", {}).get("containerStatuses")}
+                        for p in self.pods("bound-excluded")]
+                raise Failure(str(error) + "; diagnostics: " + json.dumps(
+                    {"record": restart_record(im, workload), "pods": pods,
+                     "imageGeneration": im.get("status", {}).get("generation"),
+                     "rotation": im.get("status", {}).get("rotation"),
+                     "workloadRollout": template_rollout(workload),
+                     "workloadStatus": workload.get("status")},
+                    sort_keys=True, default=str)) from error
             require(not row.get("completedAt"), "excluded-node timeout claimed completed restart")
             self.h.record("already-bound native replacement defers with actual Pod UID/node/pinned generation",
                           {"record": row, "blockedPod": diagnostic, "excludedNodes": excluded},
                           ["ROT-05", "ROT-09"])
         finally:
             self.conditional_node_update({"spec": {"unschedulable": False}})
-        self.h.wait("excluded node returns to latest validated target",
-                    lambda: self.h.advertised(rid, "ready", self.image(rid)["status"]["generation"]))
+        try:
+            self.h.wait("excluded node returns to latest validated target",
+                        lambda: self.h.advertised(rid, "ready", self.image(rid)["status"]["generation"]))
+        except RuntimeError as error:
+            try:
+                self.capture_provisioning_diagnostics()
+                self.capture_provisioner_errors()
+                self.capture_operator_errors(rid)
+            except Exception as diagnostic_error:
+                self.h.result["controlAcceptance"]["diagnosticFailure"] = str(diagnostic_error)
+            image = self.image(rid)
+            acceptance = self.h.result["controlAcceptance"]
+            raise Failure(str(error) + "; diagnostics: " + json.dumps({
+                "runtime": {key: copy.deepcopy(image.get("status", {}).get(key)) for key in (
+                    "generation", "digest", "rotation", "conditions")},
+                **{key: acceptance.get(key) for key in (
+                    "provisioningDiagnostics", "provisionerErrors", "operatorErrors",
+                    "diagnosticFailure")},
+            }, sort_keys=True, default=str)) from error
         recovered = self.wait_ready("bound-excluded")
         self.h.wait("deferred rollout eventually observed complete without repatching", lambda:
                     (restart_record(self.image(rid), self.get_workload("bound-excluded")) or {})
                     .get("phase") == "Complete")
         self.verify_running_generation(recovered, self.image(rid), "before")
-        self.patch_workload("bound-excluded", {"metadata": {"annotations": {OPT_IN: "false"}}})
+        self.patch_workload("bound-excluded", {"metadata": {"annotations": {OPT_IN: "false"}}}, allow_rollout_triggers=True)
 
     def delete_object(self, kind, name, namespace=None):
         key = (kind.lower(), namespace or "", name)
@@ -1517,11 +1831,20 @@ def _release_config(h):
             "operatorUsername": "system:serviceaccount:" + h.control_namespace + ":brewlet-operator"}
 
 
+# The admission container imports control_edges, whose harness import needs the
+# acceptance package and its qualification matrix at /acceptance (ROOT is "/").
+RELEASE_FIXTURE_FILES = tuple(
+    [(HERE / name, "acceptance/live-v2/" + name)
+     for name in ("harness.py", "interceptor.py", "control_edges.py")]
+    + [(ROOT / "acceptance" / name, "acceptance/" + name)
+       for name in ("__init__.py", "qualification.py", "evidence.py", "qualification-matrix.json")])
+RELEASE_IMPORT = "import sys; sys.path.insert(0, '/acceptance/live-v2'); import control_edges"
+
+
 def release_dockerfile(run_id):
-    command = ["python3", "-c", "import sys; sys.path.insert(0, '/acceptance/live-v2'); "
-               "import control_edges; control_edges._serve_release_admission()"]
+    command = ["python3", "-c", RELEASE_IMPORT + "; control_edges._serve_release_admission()"]
     return (f"FROM registry.brewlet.test/{run_id}/runtime/python:base\n"
-            "COPY harness.py interceptor.py control_edges.py /acceptance/live-v2/\n"
+            "COPY acceptance /acceptance/\n"
             "ENTRYPOINT " + json.dumps(command) + "\n")
 
 
@@ -1539,8 +1862,9 @@ def before_cleanup(h):
     name = "control-release-cas"
     directory = h.work / name
     directory.mkdir()
-    for source in (HERE / "harness.py", HERE / "interceptor.py", HERE / "control_edges.py"):
-        shutil.copy2(source, directory / source.name)
+    for source, target in RELEASE_FIXTURE_FILES:
+        (directory / target).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, directory / target)
     dockerfile = directory / "Dockerfile"
     dockerfile.write_text(release_dockerfile(h.run_id))
     tag = f"registry.brewlet.test/{h.run_id}/release-cas:fixture"
@@ -1576,11 +1900,15 @@ def before_cleanup(h):
     h.apply({"apiVersion": "v1", "kind": "Service",
              "metadata": {"name": name, "namespace": h.control_namespace},
              "spec": {"selector": {CASE: name}, "ports": [{"port": 443, "targetPort": 9443}]}})
+    # Revocation can leave the startup fence in place until production cleanup.
     h.apply({"apiVersion": "apps/v1", "kind": "Deployment",
              "metadata": {"name": name, "namespace": h.control_namespace},
              "spec": {"replicas": 1, "selector": {"matchLabels": {CASE: name}},
                       "template": {"metadata": {"labels": {OWNER: h.run_id, CASE: name}},
-                                   "spec": {"serviceAccountName": name, "containers": [{
+                                   "spec": {"serviceAccountName": name,
+                                            "tolerations": [{"key": FENCE, "operator": "Equal",
+                                                             "value": "provisioning", "effect": "NoSchedule"}],
+                                            "containers": [{
                                        "name": "interceptor", "image": tag, "imagePullPolicy": "Never",
                                        "env": [{"name": "CONFIG", "value": "/config/config.json"}],
                                        "readinessProbe": {"httpGet": {"scheme": "HTTPS",
@@ -1591,8 +1919,19 @@ def before_cleanup(h):
                                                 {"name": "tls", "secret": {"secretName": name + "-tls"}},
                                                 {"name": "config", "secret": {
                                                     "secretName": name + "-config"}}]}}}})
-    h.kubectl("-n", h.control_namespace, "rollout", "status",
-              "deployment/" + name, "--timeout=120s", timeout=150)
+    rollout = h.kubectl("-n", h.control_namespace, "rollout", "status",
+                        "deployment/" + name, "--timeout=120s", timeout=150, check=False)
+    if rollout.returncode != 0:
+        pods = [{"name": p["metadata"]["name"], "nodeName": p.get("spec", {}).get("nodeName"),
+                 "phase": p.get("status", {}).get("phase"),
+                 "conditions": p.get("status", {}).get("conditions"),
+                 "containerStatuses": p.get("status", {}).get("containerStatuses")}
+                for p in h.get("pods", namespace=h.control_namespace)["items"]
+                if p["metadata"].get("labels", {}).get(CASE) == name]
+        taints = h.node_snapshot().get("spec", {}).get("taints", [])
+        raise Failure("release CAS fixture did not become ready: " + (rollout.stdout + rollout.stderr)[-500:]
+                      + "; diagnostics: " + json.dumps({"pods": pods, "nodeTaints": taints},
+                                                       sort_keys=True, default=str))
     h.wait("release interceptor reads its exact invocation configuration", lambda:
            h.kubectl("-n", h.control_namespace, "exec", "deployment/" + name, "--",
                      "python3", "-c",

@@ -140,6 +140,55 @@ func TestRecoveryQuarantineRejectsOldCurrentButHealthyRotationAllowsIt(t *testin
 	}
 }
 
+type conflictOnSecondNodeUpdate struct {
+	client.Client
+	updates int
+}
+
+func (c *conflictOnSecondNodeUpdate) Update(ctx context.Context, object client.Object, opts ...client.UpdateOption) error {
+	if n, ok := object.(*corev1.Node); ok {
+		c.updates++
+		if c.updates == 2 {
+			return apierrors.NewConflict(schema.GroupResource{Resource: "nodes"}, n.Name, fmt.Errorf("concurrent Node update"))
+		}
+	}
+	return c.Client.Update(ctx, object, opts...)
+}
+
+func TestPublicationAvoidsUnnecessaryFenceReleaseConflict(t *testing.T) {
+	for _, fenced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fenced=%t", fenced), func(t *testing.T) {
+			w, inventory := recoveryFixture(t, map[string]string{"static": "Eager"}, fenced)
+			ctx := context.Background()
+			inventory["static"] = setRecoveryCurrent(t, w, "static", "Eager", 2, "sha256:"+strings.Repeat("c", 64))
+			n := new(corev1.Node)
+			if err := w.Client.Get(ctx, client.ObjectKey{Name: "node"}, n); err != nil {
+				t.Fatal(err)
+			}
+			delete(n.Labels, "brewlet.sh/runtime.static")
+			if err := w.Client.Update(ctx, n); err != nil {
+				t.Fatal(err)
+			}
+			c := &conflictOnSecondNodeUpdate{Client: w.Client}
+			w.Client = c
+			err := w.publish(ctx, inventory)
+			if fenced {
+				if !apierrors.IsConflict(err) {
+					t.Fatalf("fence release conflict was not reported: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("unfenced publication failed on an unnecessary update: %v", err)
+			}
+			if err := w.Reader.Get(ctx, client.ObjectKey{Name: "node"}, n); err != nil {
+				t.Fatal(err)
+			}
+			if n.Labels["brewlet.sh/runtime.static"] != "ready" || control.HasStartupTaint(n) != fenced {
+				t.Fatalf("unexpected publication state: labels=%v taints=%v", n.Labels, n.Spec.Taints)
+			}
+		})
+	}
+}
+
 func TestPublicationRejectsContradictoryInstallationEvidence(t *testing.T) {
 	for _, state := range []string{"ready", "available"} {
 		t.Run(state, func(t *testing.T) {
