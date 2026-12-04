@@ -1,0 +1,41 @@
+{
+  "name": "Brewlet",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  // A private Docker engine for image builds, kind clusters and the live harness.
+  // The builder image's pinned Docker CLI and Buildx stay first on PATH.
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:4": {
+      "moby": false,
+      "installDockerBuildx": false,
+      "dockerDashComposeVersion": "none"
+    }
+  },
+  // The builder image installs its tools for root (GOPATH is /root/go).
+  "remoteUser": "root",
+  "mounts": [
+    "source=brewlet-go-mod,target=/root/go/pkg/mod,type=volume",
+    "source=brewlet-go-build,target=/root/.cache/go-build,type=volume",
+    "source=brewlet-m2,target=/root/.m2,type=volume"
+  ],
+  "postCreateCommand": "go mod download",
+  "hostRequirements": {
+    "cpus": 4,
+    "memory": "16gb",
+    "storage": "64gb"
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "golang.go",
+        "ms-python.python",
+        "vscjava.vscode-java-pack",
+        "ms-kubernetes-tools.vscode-kubernetes-tools",
+        "ms-azuretools.vscode-containers",
+        "redhat.vscode-yaml",
+        "github.vscode-github-actions"
+      ]
+    }
+  }
+}

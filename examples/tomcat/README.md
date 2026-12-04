@@ -3,6 +3,9 @@
 This experiment used released Brewlet 0.11.1, first with `brewlet run`, then on a
 separate disposable kind cluster with the released Helm chart, operator, admission
 service, provisioner and shim.
+The local and cluster deployments were also checked with the released 0.14.0
+CLI and Helm chart on Linux arm64, including the servlet, JSP, CSS and
+JavaScript. The rotation observations below remain from the 0.11.1 experiment.
 
 The official Tomcat image works locally with an explicit non-root user and writable scratch
 space, but **does not qualify unchanged as a cluster golden image**. Its OS contains set-ID
@@ -175,7 +178,7 @@ Servlet API transitions, or application-specific JDK compatibility.
 
 ## Reproduce the local working case
 
-With the released Brewlet 0.11.1 CLI on `PATH`, run from the repository root:
+With the released Brewlet 0.14.0 CLI on `PATH`, run from the repository root:
 
 ```sh
 cd examples/tomcat
@@ -210,7 +213,7 @@ Docker engine architecture, but amd64 execution was not tested here.
 
 ## Reproduce the cluster working case
 
-Prerequisites: the released Brewlet 0.11.1 CLI on `PATH`, Docker, buildx OCI
+Prerequisites: the released Brewlet 0.14.0 CLI on `PATH`, Docker, buildx OCI
 export support, kind with containerd 2.x, kubectl, Helm, Maven, curl, Python 3
 and registry access. Use a new cluster; do not apply the profile to shared
 nodes. The names below belong exclusively to this experiment. Run from
@@ -231,7 +234,7 @@ NODE=brewlet-tomcat-experiment-control-plane
 docker exec "$NODE" mkdir -p "/etc/containerd/certs.d/$REGISTRY"
 docker cp registry-hosts.toml "$NODE:/etc/containerd/certs.d/$REGISTRY/hosts.toml"
 helm install brewlet oci://ghcr.io/microsoft/charts/brewlet \
-  --version 0.11.1 --namespace brewlet --create-namespace --wait
+  --version 0.14.0 --namespace brewlet --create-namespace --wait
 
 SOURCE=tomcat@sha256:94e91501407ed6da44f0fce35e20808922fdab488d9a1643994bdcdd4335d1cc
 docker buildx build --platform "linux/$ARCH" --build-arg "TOMCAT_IMAGE=$SOURCE" \

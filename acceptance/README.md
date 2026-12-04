@@ -12,7 +12,7 @@
 
 Both validation workflows reuse the same building blocks: `checks.yml`
 (contracts, Maven, offline Python, legal, producer and kernel checks),
-`codeql.yml`, `e2e.yml` and, for pull requests, `site-pages.yml`.
+`codeql.yml`, `e2e.yml` and, for pull requests, `site-pr-pages.yml`.
 
 Green unit/contract checks alone cannot make either aggregate green. The Release Gate Tests
 aggregate requires every prerequisite to succeed; failed, skipped or
@@ -80,9 +80,10 @@ manually dispatched) can be indexed as qualification receipts:
 
 The producer commands, scopes and assertion mappings remain fixed in
 `run_check.py`; ledger-supplied strings are never executed. The shared native
-runner still rejects emulation and skipped kernel tests. Website dependencies,
-and build stay in the separate `site-pages.yml` workflow, which pull requests call
-only when the website is impacted; it is not part of Release Gate Tests. Manual website preview runs produce the
+runner still rejects emulation and skipped kernel tests. Website dependencies
+and build stay in the shared `.github/actions/site-build` action. Pull requests
+call `site-pr-pages.yml` only when the website is impacted; it is not part of
+Release Gate Tests. Manual `site-pages.yml` previews on `main` produce the
 `documentation` receipt for full qualification;
 Pages deployment continues to reuse the checked website build.
 
@@ -105,8 +106,8 @@ A manual `complete` dispatch with `architecture=both` produces the 18 receipts i
 one run. Alternatively, dispatch `complete` separately on each architecture.
 Scheduled runs execute the same suites but are not eligible for the evidence index.
 Use the already completed CI run for ten distinct non-live filenames, plus a
-manual `site-pages.yml` run at the same immutable source for the two website
-receipts. These runs do not need repeating before every live debugging attempt.
+manual `site-pages.yml` run dispatched on `main` for the two website receipts.
+These runs do not need repeating before every live debugging attempt.
 Review each scope's actual inputs, source, native runner, assertions and cleanup.
 Stop on failure for review; do not retry or change inputs under old authorization.
 No source inspection, cross-build, partial pass or runner disposal substitutes
