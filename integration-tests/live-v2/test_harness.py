@@ -1582,6 +1582,54 @@ class CallbackOrderTests(ProjectWork):
 
 
 class ProductionCleanupTests(unittest.TestCase):
+    def test_retired_base_runtime_drains_other_live_workloads_before_profile_finalizes(self):
+        native = owned("native-pod-uid")
+        native["metadata"].update(name="delivery-native", annotations={
+            "runtime-generation.brewlet.sh/delivery-static-" + RUN: "{}"})
+        state = {"pod": native, "profile_deletion_requested": False}
+        calls = []
+
+        def get(kind, name=None, namespace=None, absent=False):
+            if kind == "pods":
+                return {"items": [state["pod"]] if state["pod"] else []}
+            if kind == "nodeprofile":
+                if absent and state["profile_deletion_requested"] and not state["pod"]:
+                    return None
+                return owned("profile-uid")
+            if kind == "runtimeimage" and absent:
+                return None
+            raise AssertionError("unexpected resource: " + kind)
+
+        def delete(kind, name, namespace=None):
+            calls.append((kind, name))
+            if kind == "nodeprofile":
+                state["profile_deletion_requested"] = True
+            elif kind == "pod":
+                self.assertEqual(name, "delivery-native")
+                state["pod"] = None
+
+        def wait(description, predicate):
+            self.assertTrue(predicate(), description)
+
+        instance = SimpleNamespace(
+            languages=["python"], retired_languages={"python"}, profile="profile",
+            namespace="workloads", node_uid=NODE_UID, run_id=RUN,
+            owned={("nodeprofile", "", "profile"): "profile-uid"},
+            get=mock.Mock(side_effect=get), delete=mock.Mock(side_effect=delete),
+            wait=mock.Mock(side_effect=wait),
+            node_snapshot=mock.Mock(return_value={"metadata": {"labels": {}}}),
+            node_exec=mock.Mock(return_value=SimpleNamespace(returncode=0)),
+            record=mock.Mock(), result={})
+
+        h.Harness.production_cleanup(instance)
+
+        self.assertLess(calls.index(("nodeprofile", "profile")),
+                        calls.index(("pod", "delivery-native")))
+        instance.record.assert_any_call(
+            "production profile cleanup finalizes after all runtime tasks retire",
+            {"nodeUID": NODE_UID}, ["OWN-02"])
+        self.assertTrue(instance.result["productionCleanupVerified"])
+
     def test_retired_runtime_tasks_allow_profile_cleanup_to_finalize(self):
         state = {"nodeprofile": {"metadata": {"labels": {}}}}
 

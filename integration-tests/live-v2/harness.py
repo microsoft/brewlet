@@ -1866,13 +1866,6 @@ class Harness:
                 self.assert_report(self.http(language + "-old"), language, arguments=[], cwd="/app")
             self.record("production profile deletion preserves active roots, finalizer and UID claim",
                         {"profileUID": obj["metadata"]["uid"]}, ["LEASE-03", "OWN-02"])
-        else:
-            self.wait("production profile cleanup after all runtime tasks retire",
-                      lambda: self.get("nodeprofile", self.profile, absent=True) is None)
-            require(not self.node_snapshot()["metadata"].get("labels", {}).get("brewlet.sh/owner-uid"),
-                    "profile cleanup retained its claim after all runtime tasks retired")
-            self.record("production profile cleanup finalizes after all runtime tasks retire",
-                        {"nodeUID": self.node_uid}, ["OWN-02"])
         pods = self.get("pods", namespace=self.namespace)["items"]
         for pod in pods:
             require_owned(pod, self.run_id)
@@ -1884,6 +1877,9 @@ class Harness:
         node = self.node_snapshot()
         require(not node["metadata"].get("labels", {}).get("brewlet.sh/owner-uid"),
                 "production cleanup left profile claim after finalization")
+        if not active_languages:
+            self.record("production profile cleanup finalizes after all runtime tasks retire",
+                        {"nodeUID": self.node_uid}, ["OWN-02"])
         for language in self.languages:
             rid = IDS[language]
             require(self.node_exec("test", "!", "-e", STORE + "/" + rid + "/current",

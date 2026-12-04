@@ -765,6 +765,97 @@ class ControlEdges:
                 if "error" in line.lower() and (runtime_id in line or self.h.profile in line
                                                 or "RuntimeImage" in line or "NodeProfile" in line)][-25:]}
 
+    def restart_timeout_diagnostics(self, name, runtime_id):
+        from delivery import redact
+
+        acceptance = self.h.result["controlAcceptance"]
+        diagnostics = {
+            "workload": acceptance.get("workloadDiagnostics", {}).get(name),
+            "diagnosticFailures": [],
+        }
+
+        def message(value):
+            return redact(str(value or ""), self.h.delivery.password)[:600]
+
+        def capture(source, function):
+            try:
+                return function()
+            except Exception as error:
+                diagnostics["diagnosticFailures"].append({"source": source, "error": message(error)})
+                return None
+
+        pods = capture("pods", lambda: self.pods(name))
+        if pods is not None:
+            pods = sorted(pods, key=lambda p: p["metadata"].get("creationTimestamp", ""))[-10:]
+            diagnostics["pods"] = []
+            for pod in pods:
+                status = pod.get("status", {})
+                containers = []
+                for kind in ("initContainerStatuses", "containerStatuses", "ephemeralContainerStatuses"):
+                    for container in status.get(kind, [])[:4]:
+                        waiting = container.get("state", {}).get("waiting")
+                        terminated = container.get("lastState", {}).get("terminated")
+                        containers.append({
+                            "name": container.get("name"), "kind": kind, "ready": container.get("ready"),
+                            "waiting": ({"reason": waiting.get("reason"),
+                                         "message": message(waiting.get("message"))}
+                                        if waiting else None),
+                            "lastTermination": ({"reason": terminated.get("reason"),
+                                                 "message": message(terminated.get("message")),
+                                                 "exitCode": terminated.get("exitCode")}
+                                                if terminated else None),
+                        })
+                diagnostics["pods"].append({
+                    "uid": pod["metadata"]["uid"], "node": pod.get("spec", {}).get("nodeName"),
+                    "phase": status.get("phase"), "ready": pod_ready(pod),
+                    "pin": pod["metadata"].get("annotations", {}).get(PIN + runtime_id),
+                    "conditions": [
+                        {"type": c.get("type"), "status": c.get("status"), "reason": c.get("reason"),
+                         "message": message(c.get("message"))}
+                        for c in status.get("conditions", [])[:8]],
+                    "containers": containers,
+                })
+            events = capture("events", lambda: self.h.get("events", namespace=self.namespace)["items"])
+            if events is not None:
+                pod_uids = {p["metadata"]["uid"] for p in pods}
+                relevant = [e for e in events if e.get("involvedObject", {}).get("uid") in pod_uids]
+                relevant.sort(key=lambda e: e.get("lastTimestamp") or e.get("eventTime")
+                              or e.get("metadata", {}).get("creationTimestamp") or "")
+                diagnostics["events"] = [
+                    {"podUID": e["involvedObject"]["uid"], "reason": e.get("reason"),
+                     "message": message(e.get("message")), "count": e.get("count")}
+                    for e in relevant[-12:]]
+
+        image = capture("runtimeImage", lambda: self.image(runtime_id))
+        if image is not None:
+            status = image.get("status", {})
+            diagnostics["runtime"] = {key: copy.deepcopy(status[key]) for key in (
+                "generation", "rotation", "conditions", "taskObservations") if key in status}
+
+        node = capture("node", self.h.node_snapshot)
+        if node is not None:
+            diagnostics["node"] = {
+                "uid": node["metadata"]["uid"],
+                "unschedulable": node.get("spec", {}).get("unschedulable", False),
+                "taints": [{key: taint.get(key) for key in ("key", "value", "effect")}
+                           for taint in node.get("spec", {}).get("taints", [])[:20]],
+                "conditions": [
+                    {"type": c.get("type"), "status": c.get("status"), "reason": c.get("reason"),
+                     "message": message(c.get("message"))}
+                    for c in node.get("status", {}).get("conditions", [])[:12]],
+                "allocatable": {key: node.get("status", {}).get("allocatable", {}).get(key)
+                                for key in ("cpu", "memory", "pods")},
+            }
+
+        for key, function in (("provisioningDiagnostics", self.capture_provisioning_diagnostics),
+                              ("provisionerErrors", self.capture_provisioner_errors),
+                              ("operatorErrors", lambda: self.capture_operator_errors(runtime_id))):
+            failures = len(diagnostics["diagnosticFailures"])
+            capture(key, function)
+            if len(diagnostics["diagnosticFailures"]) == failures and key in acceptance:
+                diagnostics[key] = acceptance[key]
+        return redact(json.dumps(diagnostics, sort_keys=True, default=str), self.h.delivery.password)
+
     def assert_base_intact(self):
         for language, initial in self.h.initial.items():
             obj = self.h.get("pod", language + "-old", self.h.namespace)
@@ -1002,17 +1093,13 @@ class ControlEdges:
             try:
                 image, workload, after, row = self.h.wait("native restart outcome " + name, outcome)
             except RuntimeError as error:
-                diagnostics = self.h.result["controlAcceptance"].get("workloadDiagnostics", {}).get(name)
-                pods = [{"uid": p["metadata"]["uid"], "phase": p.get("status", {}).get("phase"),
-                         "ready": pod_ready(p),
-                         "pin": p["metadata"].get("annotations", {}).get(PIN + rid)}
-                        for p in self.pods(name)]
-                image = self.image(rid)
-                raise Failure(str(error) + "; diagnostics: " + json.dumps(
-                    {"workload": diagnostics, "pods": pods,
-                     "imageGeneration": image.get("status", {}).get("generation"),
-                     "taskObservations": image.get("status", {}).get("taskObservations")},
-                    sort_keys=True, default=str)) from error
+                try:
+                    diagnostics = self.restart_timeout_diagnostics(name, rid)
+                except Exception as diagnostic_error:
+                    from delivery import redact
+                    diagnostics = "unavailable: " + redact(
+                        str(diagnostic_error), self.h.delivery.password)[:600]
+                raise Failure(str(error) + "; diagnostics: " + diagnostics) from error
             original = self.workloads[name]["spec"]
             strategy_key = "strategy" if workload["kind"] == "Deployment" else "updateStrategy"
             require(workload["spec"].get(strategy_key) == original.get(strategy_key),

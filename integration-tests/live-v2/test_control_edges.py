@@ -459,6 +459,109 @@ class ControllerReadinessTests(unittest.TestCase):
         original["status"]["conditions"][0]["reason"] = "changed-later"
         self.assertEqual(diagnostic["status"]["conditions"][0]["reason"], "RotationProgressing")
 
+    def test_restart_timeout_diagnostics_capture_owned_pod_blockers_and_redact(self):
+        h = fake_harness()
+        h.delivery = SimpleNamespace(password="fixture-password-not-public")
+        pending = pod("pending", ready=False)
+        pending["spec"].pop("nodeName")
+        pending["status"] = {
+            "phase": "Pending",
+            "conditions": [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable",
+                            "message": "Insufficient memory Authorization: Bearer secret-token"}],
+            "containerStatuses": [{"name": "app", "ready": False,
+                                   "state": {"waiting": {"reason": "CreateContainerError",
+                                                         "message": "fixture-password-not-public"}}}],
+            "unrelatedPrivateField": "not-exported",
+        }
+        h.get.return_value = {"items": [
+            {"involvedObject": {"uid": "pending"}, "reason": "FailedScheduling",
+             "message": "untolerated startup taint " + "x" * 800, "count": 3},
+            {"involvedObject": {"uid": "foreign"}, "reason": "ForeignEvent",
+             "message": "not-exported"},
+        ]}
+        h.node_snapshot = Mock(return_value={
+            "metadata": {"uid": "node-uid"},
+            "spec": {"taints": [{"key": ce.FENCE, "value": "provisioning", "effect": "NoSchedule"}]},
+            "status": {"conditions": [{"type": "Ready", "status": "True"}],
+                       "allocatable": {"cpu": "4", "memory": "7Gi", "pods": "110"},
+                       "private": "not-exported"},
+        })
+        control = ce.ControlEdges(h)
+        control.pods = Mock(return_value=[pending])
+        target = image()
+        target["status"]["rotation"] = {"excludedNodes": [{"name": h.node, "reason": "RotationStalled"}]}
+        target["status"]["taskObservations"] = [{"nodeName": h.node, "reason": "ObservationUnavailable"}]
+        control.image = Mock(return_value=target)
+        acceptance = h.result["controlAcceptance"]
+        acceptance["workloadDiagnostics"] = {"work": {"uid": UID, "expectedPhase": "Complete"}}
+        acceptance["provisioningDiagnostics"] = {"startupFences": [{"key": ce.FENCE}]}
+        acceptance["provisionerErrors"] = [{"errors": ["runtime binding observation unavailable"]}]
+        control.capture_provisioning_diagnostics = Mock()
+        control.capture_provisioner_errors = Mock()
+        control.capture_operator_errors = Mock()
+
+        rendered = control.restart_timeout_diagnostics("work", RID)
+        diagnostic = json.loads(rendered)
+        self.assertEqual(diagnostic["pods"][0]["conditions"][0]["reason"], "Unschedulable")
+        self.assertEqual(diagnostic["pods"][0]["containers"][0]["waiting"]["reason"],
+                         "CreateContainerError")
+        self.assertEqual(diagnostic["events"][0]["reason"], "FailedScheduling")
+        self.assertEqual(len(diagnostic["events"][0]["message"]), 600)
+        self.assertEqual(len(diagnostic["events"]), 1)
+        self.assertEqual(diagnostic["node"]["taints"][0]["key"], ce.FENCE)
+        self.assertEqual(diagnostic["runtime"]["rotation"]["excludedNodes"][0]["reason"],
+                         "RotationStalled")
+        self.assertEqual(diagnostic["runtime"]["taskObservations"][0]["reason"],
+                         "ObservationUnavailable")
+        for private in ("secret-token", "fixture-password-not-public", "not-exported", "ForeignEvent"):
+            self.assertNotIn(private, rendered)
+        self.assertIn("<redacted>", rendered)
+
+    def test_restart_diagnostic_failures_do_not_hide_other_evidence(self):
+        h = fake_harness()
+        h.delivery = SimpleNamespace(password="fixture-password-not-public")
+        h.node_snapshot = Mock(side_effect=ce.Failure("node API unavailable"))
+        control = ce.ControlEdges(h)
+        control.pods = Mock(side_effect=ce.Failure("pods API unavailable"))
+        control.image = Mock(return_value=image())
+        control.capture_provisioning_diagnostics = Mock(side_effect=ce.Failure("profile API unavailable"))
+        control.capture_provisioner_errors = Mock()
+        control.capture_operator_errors = Mock()
+        h.result["controlAcceptance"]["provisioningDiagnostics"] = {"stale": True}
+        diagnostic = json.loads(control.restart_timeout_diagnostics("work", RID))
+        self.assertEqual({row["source"] for row in diagnostic["diagnosticFailures"]},
+                         {"pods", "node", "provisioningDiagnostics"})
+        self.assertNotIn("provisioningDiagnostics", diagnostic)
+        self.assertEqual(diagnostic["runtime"]["generation"], 2)
+        control.capture_operator_errors.assert_called_once_with(RID)
+
+    def test_native_restart_preserves_timeout_if_diagnostics_fail(self):
+        h = fake_harness()
+        h.delivery = SimpleNamespace(password="fixture-password-not-public")
+        h.record = Mock()
+        h.wait = Mock(side_effect=ce.Failure("original native restart timeout"))
+        control = ce.ControlEdges(h)
+        obj, old = workload(), pod("old")
+        obj["spec"]["template"]["metadata"]["annotations"].pop(ce.ROLLOUT + RID)
+        control.create_inventory = Mock(return_value="previous-epoch")
+        control.workload = Mock(return_value=obj)
+        control.apply_workload = Mock()
+        control.wait_ready = Mock(return_value=[old])
+        control.patch_workload = Mock()
+        control.rotate = Mock()
+        control.complete_rotation = Mock()
+        control.get_workload = Mock(return_value=obj)
+        control.pods = Mock(return_value=[old])
+        control.enable = Mock()
+        control.restart_timeout_diagnostics = Mock(
+            side_effect=ce.Failure("diagnostic failed: fixture-password-not-public"))
+
+        with self.assertRaises(ce.Failure) as raised:
+            control.strategy_matrix()
+        self.assertIn("original native restart timeout", str(raised.exception))
+        self.assertIn("diagnostic failed: <redacted>", str(raised.exception))
+        self.assertNotIn(h.delivery.password, str(raised.exception))
+
     def test_terminal_history_does_not_count_as_an_active_replica(self):
         h = fake_harness()
         h.wait = lambda description, predicate: predicate()
