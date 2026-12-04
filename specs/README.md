@@ -3,7 +3,7 @@
 The authoritative Brewlet contract is
 [`SPECIFICATION.md`](SPECIFICATION.md):
 
-- **Part I (§1–§15)** — golden image runtimes for OCI workloads, inventory,
+- **§§1–15** — golden image runtimes for OCI workloads, inventory,
   provisioning, workload execution, admission, the capability-label and
   startup-fence contract (§9.1–§9.3), security and observability.
 

@@ -1,9 +1,10 @@
 # Brewlet specification
 
 - **Status:** authoritative contract for the Brewlet 1.0.0 implementation.
-  Implementation and qualification are distinct: see the
-  [baseline ledger](../acceptance/requirements.json) (Part I), and the
-  [scoped qualification records](../acceptance/RESULTS.md).
+  Implementation and qualification are distinct: the
+  [baseline ledger](../acceptance/requirements.json) tracks requirements for
+  §§1–15, while [scoped qualification records](../acceptance/RESULTS.md)
+  record qualification evidence.
 - **Release identity:** [`release.json`](../release.json).
 
 Brewlet manages golden image runtimes for workloads published as OCI
@@ -33,10 +34,10 @@ The key words MUST, MUST NOT, SHOULD, and MAY describe the 1.0.0 contract.
 
 ## Contents
 
-- [Part I — Golden image runtimes for OCI workloads](#part-i--golden-image-runtimes-for-oci-workloads) (§1–§15)
+- [Golden image runtimes for OCI workloads](#golden-image-runtimes-for-oci-workloads) (§1–§15)
 - [Appendix A: Admission and execution diagrams](#appendix-a-admission-and-execution-diagrams)
 
-# Part I — Golden image runtimes for OCI workloads
+# Golden image runtimes for OCI workloads
 
 ## 1. Summary
 
