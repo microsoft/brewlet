@@ -612,6 +612,56 @@ func TestRecoveryAndCollectionFailClosed(t *testing.T) {
 		t.Fatal("collected without evidence")
 	}
 }
+
+type replacedRecoveryLeaseEvidence struct {
+	store       *Store
+	replacement Lease
+	checked     []string
+}
+
+func (e *replacedRecoveryLeaseEvidence) Gone(_ context.Context, lease Lease) (bool, error) {
+	e.checked = append(e.checked, lease.Metadata.ID)
+	if len(e.checked) == 1 {
+		err := atomicJSON(filepath.Join(e.store.Root, ".tasks", lease.TaskID, "lease.json"), e.replacement)
+		return true, err
+	}
+	return true, nil
+}
+
+func TestRuntimeRecoveryDoesNotReleaseReplacedLease(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	a := testAuthorization()
+	if err := s.WriteAuthorization(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	m := fixtureGeneration(t, s, 1)
+	if err := os.Symlink(filepath.Join(m.InventoryUID, "1"), filepath.Join(s.Root, m.ID, "current")); err != nil {
+		t.Fatal(err)
+	}
+	lease, _, err := s.Resolve(ctx, m.ID, "k8s.io", "task-one", nil, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := lease
+	replacement.Metadata.ID = "other"
+	replacement.Metadata.InventoryUID = "other-epoch"
+	if err := os.Mkdir(filepath.Join(s.Root, "other"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	evidence := &replacedRecoveryLeaseEvidence{store: s, replacement: replacement}
+	if err := s.RecoverRuntime(ctx, m.ID, evidence); err == nil {
+		t.Fatal("replaced lease did not stop scoped recovery")
+	}
+	leases, err := s.Leases()
+	if err != nil || len(leases) != 1 || leases[0].Metadata.ID != "other" {
+		t.Fatalf("replacement lease was not retained: %+v, %v", leases, err)
+	}
+	if !reflect.DeepEqual(evidence.checked, []string{m.ID}) {
+		t.Fatalf("scoped recovery inspected a replacement runtime: %v", evidence.checked)
+	}
+}
+
 func TestIDLockBoundsWait(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()

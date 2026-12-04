@@ -530,13 +530,17 @@ class ControllerReadinessTests(unittest.TestCase):
         h.kubectl.return_value = subprocess.CompletedProcess([], 0,
             "ordinary line with private-environment-detail\n"
             "runtime binding observation unavailable: Authorization: Bearer secret-token "
-            "fixture-password-not-public\n", "")
+            "fixture-password-not-public\n"
+            "runtime-revocation-cleanup-deferred: id=retired fixture-password-not-public\n"
+            "runtime-revocation-sweep: id=retired duration=12s\n", "")
         control = ce.ControlEdges(h)
         control.capture_provisioner_errors()
         rows = h.result["controlAcceptance"]["provisionerErrors"]
         self.assertEqual(h.kubectl.call_count, 1)
         self.assertEqual(rows[0]["podUID"], "worker-uid")
-        self.assertEqual(len(rows[0]["errors"]), 1)
+        self.assertEqual(len(rows[0]["errors"]), 2)
+        self.assertEqual(len(rows[0]["reconciliationTimings"]), 1)
+        self.assertIn("runtime-revocation-sweep:", rows[0]["reconciliationTimings"][0])
         retained = json.dumps(rows)
         for private in ("secret-token", "fixture-password-not-public", "private-environment-detail"):
             self.assertNotIn(private, retained)

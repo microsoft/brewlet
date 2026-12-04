@@ -121,7 +121,7 @@ func (w *Worker) revokeRuntime(ctx context.Context, id string) error {
 		}
 	}
 	if w.Evidence != nil && stagingClean {
-		cleanupErr = w.Store.Recover(ctx, w.Evidence)
+		cleanupErr = w.Store.RecoverRuntime(ctx, id, w.Evidence)
 		if cleanupErr == nil {
 			cleanupErr = w.Store.RetireRevoked(ctx, id, string(w.Authority.ProfileUID), w.Evidence, fence)
 		}

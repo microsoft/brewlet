@@ -838,8 +838,11 @@ class ControlEdges:
                 "errors": [redact(line, self.h.delivery.password)[:2000]
                     for line in lines if any(marker in line for marker in (
                         "provision-error:", "runtime binding observation unavailable:",
-                        "staging reconciliation blocked:", "runtime collection blocked",
+                        "staging reconciliation blocked:", "runtime-revocation-cleanup-deferred:",
+                        "runtime collection blocked",
                         "layer cache collection blocked:"))][-20:],
+                "reconciliationTimings": [redact(line, self.h.delivery.password)[:500]
+                    for line in lines if "runtime-revocation-sweep:" in line][-16:],
                 # Install progress distinguishes a hung stage from a reconcile
                 # loop that never selects the new target.
                 "installStages": [redact(line, self.h.delivery.password)[:500]
