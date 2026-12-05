@@ -99,7 +99,7 @@ the NodeProfile became Ready.
 
 ## Reproduce locally
 
-Use the released Brewlet 0.14.0 CLI on `PATH`, Docker/buildx and Maven. From the
+Use the released Brewlet 0.14.1 CLI on `PATH`, Docker/buildx and Maven. From the
 repository root:
 
 ```sh
@@ -154,7 +154,7 @@ NODE=brewlet-tomcat-hardened-experiment-control-plane
 docker exec "$NODE" mkdir -p "/etc/containerd/certs.d/$REGISTRY"
 docker cp registry-hosts.toml "$NODE:/etc/containerd/certs.d/$REGISTRY/hosts.toml"
 helm install brewlet oci://ghcr.io/microsoft/charts/brewlet \
-  --version 0.14.0 --namespace brewlet --create-namespace --wait --timeout 5m
+  --version 0.14.1 --namespace brewlet --create-namespace --wait --timeout 5m
 
 docker buildx build --platform "linux/$ARCH" --provenance=false \
   -f Dockerfile.golden --output type=oci,dest=build/golden.tar .
