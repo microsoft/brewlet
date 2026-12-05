@@ -6,8 +6,9 @@ It includes the CLI, containerd shim, Kubernetes platform, node provisioner,
 dashboard, optional Maven plugin, tests, specifications, and this documentation.
 The project is open source under the [MIT License](../LICENSE.txt).
 
-The code implements a language-neutral contract: developers publish application
-artifacts, while infrastructure supplies approved runtimes on Kubernetes nodes.
+The code implements a runtime-neutral contract: developers publish application
+artifacts to OCI registries, while infrastructure supplies approved golden image
+runtimes on Kubernetes nodes.
 Start with [Concepts and architecture](concepts.md) for the execution flow, then
 read the [Specification](../specs/SPECIFICATION.md) for the authoritative
 requirements.

@@ -1,6 +1,6 @@
 apiVersion: v2
 name: brewlet
-description: Brewlet language-neutral runtime inventory and admission
+description: Brewlet golden image runtime inventory and admission for OCI workloads
 type: application
 kubeVersion: ">=1.30.0-0"
 version: 0.14.0

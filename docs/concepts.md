@@ -1,7 +1,10 @@
 # Concepts and architecture
 
 Brewlet makes the runtime infrastructure, like the OS or Kubernetes. The
-application remains the workload. Sharing immutable files does not share a
+application remains the workload, published as an OCI artifact, and the runtime
+is a platform-approved golden image. That runtime is often a language runtime,
+but Brewlet treats it opaquely, so an application server, WebAssembly engine,
+shared native libraries or a minimal userland work the same way. Sharing immutable files does not share a
 process, heap, writable filesystem or resource limit.
 
 ## The five decisions

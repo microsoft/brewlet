@@ -1,5 +1,5 @@
 site_name: Brewlet
-site_description: Language-neutral application artifacts and platform-managed runtimes on Kubernetes.
+site_description: Golden image runtimes, managed by the platform, for workloads published as OCI artifacts on Kubernetes.
 site_url: https://brewlet.sh/docs/
 docs_dir: ../docs
 site_dir: _site/docs
