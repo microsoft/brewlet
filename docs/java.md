@@ -449,8 +449,8 @@ list when the runtime needs an explicit executable; the application team must ma
 the selected runtime's invocation contract:
 
 ```sh
-mvn package sh.brewlet:brewlet-maven-plugin:0.14.0:build \
-  sh.brewlet:brewlet-maven-plugin:0.14.0:push \
+mvn package sh.brewlet:brewlet-maven-plugin:0.14.1:build \
+  sh.brewlet:brewlet-maven-plugin:0.14.1:push \
   -Dbrewlet.image=registry.example.com/apps/orders:v2 \
   -Dbrewlet.platforms=linux/amd64,linux/arm64 \
   -Dbrewlet.mainClass=com.example.Main

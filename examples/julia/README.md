@@ -82,5 +82,6 @@ credentials and cluster access depend on your setup. For a disposable local
 HTTP registry, add `--insecure` to the Brewlet push and runtime-add commands.
 
 The local run and Kubernetes deployment were exercised on Linux arm64, using
-Julia 1.10.14, a CLI built from this checkout, and the Brewlet 0.14.0 Helm chart.
-Other architectures have not been tested.
+Julia 1.10.14, a CLI built from that checkout, and the Brewlet 0.14.0 Helm
+chart. For a rerun, use the 0.14.1 chart; other architectures have not been
+tested.
