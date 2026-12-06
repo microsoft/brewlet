@@ -7,8 +7,7 @@
 **Run applications from OCI artifacts using golden image runtimes managed once on a
 Kubernetes node pool.**
 
-Brewlet moves golden image runtimes into infrastructure, alongside the operating
-system and Kubernetes. Developers publish application code, dependencies and
+Brewlet moves golden image runtimes into Kubernetes infrastructure. Developers publish application code, dependencies and
 explicit launch metadata as standard OCI artifacts. Platform teams approve
 digest-pinned runtime images and control which node pools provide them.
 Kubernetes schedules each workload onto a compatible node, and containerd starts
