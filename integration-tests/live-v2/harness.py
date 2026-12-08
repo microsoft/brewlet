@@ -1082,7 +1082,8 @@ class Harness:
         # Exec probes bypass the runtime ENTRYPOINT, so they need an explicit executable
         # even when the launch descriptor inherits it from the runtime image.
         process = self.launch(language)
-        return process.get("command") or getattr(self, "probe_executables", {})[language]
+        defaults = {"dotnet": ["/usr/bin/dotnet"]}
+        return process.get("command") or getattr(self, "probe_executables", defaults)[language]
 
     def pod(self, name, language, *, pin=None, overrides=False, bound=False,
             image=None, command=None, args=None):

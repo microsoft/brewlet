@@ -7,8 +7,15 @@ digests, resolved during this implementation. Building a derived fixture still
 requires recording and approving **its resulting digest**, not the upstream
 digest.
 
-The fixture account is `app`, UID/GID `65532:65532`, home `/home/app`. The
-pipeline removes setuid/setgid bits and checks that `/app` is absent or empty.
+The adapted fixtures use `app`, UID/GID `65532:65532`, with home `/home/app`.
+The .NET fixture retains the chiseled image's `app` account at UID/GID 1654;
+its live harness selects UID/GID 65532 explicitly and sets `HOME=/home/app`
+for the shared identity checks. Adapted fixture pipelines remove setuid/setgid
+bits and check that `/app` is absent or empty; the chiseled .NET base and its
+BusyBox test layer contain no set-ID files. That fixture starts from
+Microsoft's Ubuntu chiseled runtime; a pinned, static BusyBox binary supplies
+shell and diagnostic applets needed by the test harness. Those tools are
+test-only and are not part of the production image.
 The provisioner must independently validate the final root, including account,
 PATH directories, file capabilities, platforms and safe extraction. A
 successful Docker build is not that validation, and must not publish Brewlet
@@ -34,5 +41,6 @@ docker build --load --platform linux/arm64 \
 ```
 
 Vendor runtime licenses and redistribution terms remain the platform's
-responsibility. These minimal functional fixtures retain package managers and
-are not recommended production golden images.
+responsibility. Most minimal functional fixtures retain package managers and
+are not recommended production golden images; the .NET fixture uses a
+chiseled base with test-only BusyBox tools.
