@@ -69,7 +69,7 @@ spec:
           operator: Equal
           value: provisioning
           effect: NoSchedule
-      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532}
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: coordinator
           image: {{ .Values.operator.image | quote }}
