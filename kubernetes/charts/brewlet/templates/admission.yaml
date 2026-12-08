@@ -82,7 +82,7 @@ spec:
       serviceAccountName: brewlet-admission
       nodeSelector:
         kubernetes.io/os: linux
-      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532}
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: admission
           image: {{ .Values.admission.image | quote }}
