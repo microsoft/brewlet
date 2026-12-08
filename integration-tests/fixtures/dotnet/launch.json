@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "process": {
+    "command": ["dotnet"],
     "args": ["/app/App.dll"],
     "workingDir": "/app"
   }

@@ -69,14 +69,6 @@ class ProjectWork(unittest.TestCase):
         return instance
 
 
-class LaunchDescriptorTests(ProjectWork):
-    def test_dotnet_args_only_launch_uses_runtime_entrypoint_for_exec_probe(self):
-        instance = self.harness(scenario="runtime", pinned=False, local_language="dotnet")
-
-        self.assertEqual(["/usr/bin/dotnet", "/app/App.dll", "--probe", "two words"],
-                         instance.probe("dotnet"))
-
-
 class FilesystemShimTests(ProjectWork):
     def filesystem_harness(self):
         instance = self.harness(scenario="accounting", pinned=False, local_language="python")

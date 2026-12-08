@@ -35,11 +35,11 @@
   "dotnet": {
     "probe": ["dotnet", "--list-runtimes"],
     "before": {
-      "image": "mcr.microsoft.com/dotnet/runtime@sha256:de0fd88b573b73c9d877cc7585840b363590361045d3c55d02228486c83671a4",
+      "image": "mcr.microsoft.com/dotnet/runtime@sha256:d13bea17080a4fea1a7295a4fe29240123b1bf955a78ae08480d07bdf09496db",
       "version": "Microsoft.NETCore.App 10.0.0 "
     },
     "after": {
-      "image": "mcr.microsoft.com/dotnet/runtime@sha256:dcd2422e953f1c1009eb37855e97f508110b078e1b3d78d2987e93a1b81ea686",
+      "image": "mcr.microsoft.com/dotnet/runtime@sha256:3b5f026262a6ba63d1b82f2b98949506f4a89956244568a8bc682b4af9c48548",
       "version": "Microsoft.NETCore.App 10.0.1 "
     }
   },

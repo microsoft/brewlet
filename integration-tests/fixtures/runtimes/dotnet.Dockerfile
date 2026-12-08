@@ -1,6 +1,7 @@
-ARG RUNTIME_BASE=mcr.microsoft.com/dotnet/runtime@sha256:de0fd88b573b73c9d877cc7585840b363590361045d3c55d02228486c83671a4
-FROM docker.io/library/busybox@sha256:80e38f9a1b39188b8bdb28879178edb322a4402b081a9aedda1924609decd6f6 AS test-tools
+ARG RUNTIME_BASE=mcr.microsoft.com/dotnet/runtime@sha256:939555726cae4c916d212323ac3c0792996dcac2614f00e82cc40fcf059e1af3
 FROM ${RUNTIME_BASE}
-COPY --from=test-tools /bin/ /bin/
+USER 0
+COPY prepare-root.sh /tmp/brewlet-fixture-prepare-root.sh
+RUN sh /tmp/brewlet-fixture-prepare-root.sh && rm /tmp/brewlet-fixture-prepare-root.sh
 ENV PATH="/usr/local/bin:/usr/bin:/bin" HOME="/home/app" APP_UID="65532"
 USER 65532:65532

@@ -47,8 +47,7 @@ do.
 
 The .NET example fixture runs weekly against `main` in the
 [language example workflow](https://github.com/microsoft/brewlet/blob/main/.github/workflows/language-e2e.yml),
-using the chiseled 10.0 images with a pinned, test-only BusyBox layer for the
-harness's shell-based checks
+using those adapted Debian-based 10.0 images
 ([fixture digests](../integration-tests/fixtures/runtimes/rotation.json)). It
 does not gate pull requests or releases; Python is the only qualification
 fixture (see [verification](verification.md)). These images are test inputs,
