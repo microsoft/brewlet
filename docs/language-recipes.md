@@ -130,16 +130,15 @@ runtime/architecture outside Brewlet and package the actual layout explicitly.
 
 ## .NET
 
-Read the [complete .NET guide](dotnet.md). For a runtime explicitly providing
-`/usr/bin/dotnet`, the launch descriptor is:
+Read the [complete .NET guide](dotnet.md). Microsoft's chiseled images, such
+as `mcr.microsoft.com/dotnet/runtime:10.0-noble-chiseled`, are distroless,
+non-root and set `ENTRYPOINT ["/usr/bin/dotnet"]`, so the launch descriptor
+supplies only the assembly:
 
 ```json
 {
   "schemaVersion": 1,
   "process": {
-    "command": [
-      "/usr/bin/dotnet"
-    ],
     "args": [
       "/app/App.dll"
     ],
@@ -147,6 +146,9 @@ Read the [complete .NET guide](dotnet.md). For a runtime explicitly providing
   }
 }
 ```
+
+For a runtime image without that `ENTRYPOINT`, add
+`"command": ["/usr/bin/dotnet"]`.
 
 Publish compatible framework-dependent application bytes and preserve the
 required managed/native assets. Package all of these files in app layers under
