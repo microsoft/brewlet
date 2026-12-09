@@ -203,7 +203,7 @@ test("examples compose with their documented runtime entrypoints", () => {
   for (const [language, entrypoint, expected] of [
     ["python", ["/usr/bin/python3.13"], ["/usr/bin/python3.13", "/app/src/main.py"]],
     ["node", ["/nodejs/bin/node"], ["/nodejs/bin/node", "/app/src/server.js"]],
-    ["java", [], ["/usr/bin/java", "-jar", "/app/app.jar"]]
+    ["java", ["/usr/jdk/bin/java"], ["/usr/jdk/bin/java", "-jar", "/app/app.jar"]]
   ]) {
     const {process} = page.launch(language);
     assert.deepEqual([...entrypoint, ...(process.command || []), ...(process.args || [])], expected);
