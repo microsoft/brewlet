@@ -44,23 +44,31 @@ See the [architecture overview](concepts.md) and the
 
 ## Before you start
 
+For a stock Java runtime, this guide uses the distroless Microsoft Build of
+OpenJDK image `mcr.microsoft.com/openjdk/jdk:25-distroless` on `linux/amd64`
+and `linux/arm64`. The image defaults to root, so the platform team must
+[approve it with a non-root UID and GID](installation.md#approve-runtimes-with-the-cli),
+such as `65532:65532`, and offer it on a pool. The examples use `java-25` as
+the runtime ID and target Java 21 bytecode, which runs on Java 25.
+
 Ask your platform team for:
 
-- **Runtime ID**, for example `java-21`. IDs are chosen by administrators;
+- **Runtime ID**, for example `java-25`. IDs are chosen by administrators;
   Brewlet has no built-in catalog.
 - **Java feature release** the ID guarantees (17, 21, 25, ...). Compile with
   `--release` at or below it.
 - **Libraries the runtime image provides**, if any, with their versions and
   whether they are linked modules or classpath JARs.
-- **Absolute path of the `java` executable** in that runtime image. Distroless
-  images commonly use `/usr/bin/java`; Eclipse Temurin images use
-  `/opt/java/openjdk/bin/java`. The examples below use `/usr/bin/java`.
 - **Runtime image `ENTRYPOINT` and `CMD`**. Brewlet composes them with your
   descriptor like a Dockerfile built `FROM` the runtime image: argv is the
-  runtime `ENTRYPOINT` followed by your `command` and `args`. The examples
-  below assume no `ENTRYPOINT`. Distroless Java's `ENTRYPOINT` is
-  `/usr/bin/java -jar`; with it, omit `command`, use `"args": ["/app/app.jar"]`
-  and pass JVM options through `JDK_JAVA_OPTIONS`.
+  runtime `ENTRYPOINT` followed by your `command` and `args`. The Microsoft
+  image sets `ENTRYPOINT ["/usr/jdk/bin/java"]` without `-jar`, so the
+  descriptors omit `command` and supply JVM options and the launch target
+  in `args`, replacing the image's default `CMD ["-version"]`. For an image
+  with no `ENTRYPOINT`, add `command` with the absolute path to `java`.
+  The `gcr.io/distroless/java21-debian13` image instead uses `java -jar`:
+  pass just the executable JAR path and any application arguments, and use
+  `JDK_JAVA_OPTIONS` for JVM options.
 - **Application server**, if the runtime image provides one (for example
   Apache Tomcat), and its installation path.
 - **Supported platforms** (`linux/amd64`, `linux/arm64`).
@@ -166,23 +174,19 @@ change with each version.
     ```
 
 Stage the JAR in a directory that will become `/app`. The launch descriptor
-is a separate file: it tells Brewlet exactly which executable and arguments
-to run when a Pod starts.
+supplies the arguments to the runtime's Java entrypoint.
 
 ```sh
 mkdir -p brewlet/application
 install -m 0644 target/app.jar brewlet/application/app.jar   # Gradle: build/libs/app.jar
 ```
 
-Save the following as `brewlet/launch.json`. Ask the platform team to confirm
-that the selected runtime provides Java 21 at `/usr/bin/java` and has no
-`ENTRYPOINT` (see the runtime checklist above).
+Save the following as `brewlet/launch.json`:
 
 ```json
 {
   "schemaVersion": 1,
   "process": {
-    "command": ["/usr/bin/java"],
     "args": [
       "-XX:MaxRAMPercentage=75",
       "-jar",
@@ -196,10 +200,6 @@ that the selected runtime provides Java 21 at `/usr/bin/java` and has no
 The fields describe a process invocation, not shell text:
 
 - `schemaVersion` selects Brewlet's version-1 launch descriptor format.
-- `command` is the absolute Java executable path in the runtime image. Brewlet
-  runs it directly, after any runtime image `ENTRYPOINT`, without starting a
-  shell or needing a `PATH` lookup. For a runtime whose `ENTRYPOINT` is already
-  `java` (such as distroless Java), omit `command`.
 - `args` is an ordered array of separate arguments. `-XX:MaxRAMPercentage=75`
   is an example JVM option used to size the maximum heap as a percentage of
   available memory. With a container-aware JVM and a memory limit, that limit
@@ -209,8 +209,8 @@ The fields describe a process invocation, not shell text:
 - `workingDir` sets the process working directory. `/app` is also the default
   when it is omitted.
 
-Change the executable path, runtime IDs, JVM options and JAR path to match
-your platform and build output. See the
+Change the runtime ID, JVM options and JAR path to match your platform and
+build output. See the
 [launch descriptor contract](reference.md#launch-descriptor) for all
 supported fields and validation rules.
 
@@ -330,7 +330,6 @@ as the Spring Boot example, but starts the Quarkus bootstrap JAR:
 {
   "schemaVersion": 1,
   "process": {
-    "command": ["/usr/bin/java"],
     "args": [
       "-XX:MaxRAMPercentage=75",
       "-Djava.util.logging.manager=org.jboss.logmanager.LogManager",
@@ -341,9 +340,6 @@ as the Spring Boot example, but starts the Quarkus bootstrap JAR:
   }
 }
 ```
-
-`schemaVersion` identifies the descriptor format. Replace `/usr/bin/java` with
-the executable path supplied by your platform team.
 
 The `args` array puts JVM options before `-jar`. `MaxRAMPercentage` is an
 example, not a Brewlet default. The `java.util.logging.manager` property is
@@ -416,7 +412,6 @@ and main class explicitly:
 {
   "schemaVersion": 1,
   "process": {
-    "command": ["/usr/bin/java"],
     "args": [
       "--class-path",
       "/app/app.jar:/app/lib/*",
@@ -426,11 +421,6 @@ and main class explicitly:
   }
 }
 ```
-
-`schemaVersion`, `command` and `workingDir` have the same meanings as in
-the [Spring Boot descriptor](#executable-jar). Change `/usr/bin/java` to the
-executable path in your chosen runtime. The Pod must select an approved,
-compatible runtime.
 
 `--class-path` tells Java where to find classes: `/app/app.jar` is the
 application JAR, and `/app/lib/*` includes JARs directly inside `/app/lib`.
@@ -485,10 +475,11 @@ WAR/EAR-specific packaging logic. A servlet container such as Tomcat runs
 WARs, while an EAR needs a full Jakarta EE server such as WildFly or Open
 Liberty in the runtime image; the pattern below is the same for both.
 
-The descriptor starts the server's bootstrap class directly from the runtime
-image instead of a wrapper script such as `catalina.sh`. For Tomcat, point
-`catalina.home` at the server installation in the runtime image and
-`catalina.base` at configuration under `/app`:
+The stock OpenJDK image does not include an application server. This example
+uses a platform image with Tomcat and no `ENTRYPOINT`, so it names the Java
+executable explicitly. To start the server's bootstrap class directly, set
+`catalina.home` to the server installation in the runtime image and
+`catalina.base` to configuration under `/app`:
 
 ```json
 {
@@ -811,7 +802,7 @@ spec:
       labels: {app: orders}
       annotations:
         # Runtime ID for the container named "app".
-        runtime-image.brewlet.sh/app: java-21
+        runtime-image.brewlet.sh/app: java-25
     spec:
       runtimeClassName: brewlet
       terminationGracePeriodSeconds: 45
@@ -937,9 +928,10 @@ missing runtime approvals, admission rejections and registry access.
 
 ## Tested runtimes
 
-Brewlet's tests run Java on unmodified distroless Java 21 images (arm64, using
-`/usr/bin/java`) and on Eclipse Temurin 21 images. The exact images are listed
-in the [upstream runtime list](https://github.com/microsoft/brewlet/blob/main/integration-tests/fixtures/runtimes/upstream.json) and
+Brewlet's tests use unmodified `gcr.io/distroless/java21-debian13` and
+Eclipse Temurin 21 images, separate from the Microsoft OpenJDK 25 image used
+in the guide. The exact test images are listed in the
+[upstream runtime list](https://github.com/microsoft/brewlet/blob/main/integration-tests/fixtures/runtimes/upstream.json) and
 [rotation runtime list](https://github.com/microsoft/brewlet/blob/main/integration-tests/fixtures/runtimes/rotation.json). They are test inputs, not a security
 recommendation; use the runtime images your platform team approves.
 

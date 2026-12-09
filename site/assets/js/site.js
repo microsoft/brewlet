@@ -92,8 +92,8 @@
   const examples = {
     python: {args: ["/app/src/main.py"], layer: "./src:/app/src",
       note: "The distroless Python runtime's ENTRYPOINT is /usr/bin/python3.13. Package any libraries your application needs as ordinary files under /app."},
-    java: {command: ["/usr/bin/java"], args: ["-jar", "/app/app.jar"], layer: "./target/app:/app",
-      note: "This assumes /usr/bin/java and a runtime that does not already start Java. Place your JAR at target/app/app.jar first. The optional Maven producer can prepare classpath or module layers."},
+    java: {args: ["-jar", "/app/app.jar"], layer: "./target/app:/app",
+      note: "The Microsoft OpenJDK image mcr.microsoft.com/openjdk/jdk:25-distroless already starts Java. Place your JAR at target/app/app.jar first. The optional Maven producer can prepare classpath or module layers."},
     node: {args: ["/app/src/server.js"], layer: "./src:/app/src",
       note: "The distroless Node.js runtime's ENTRYPOINT is /nodejs/bin/node. Package node_modules explicitly when your application needs external dependencies."},
     dotnet: {command: ["/usr/bin/dotnet"], args: ["/app/App.dll"], layer: "./publish:/app",

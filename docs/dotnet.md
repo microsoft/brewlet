@@ -29,21 +29,32 @@ running CLR process. See [concepts](concepts.md) and the
 The runtime root is also read-only, so temporary files and caches need
 [explicit writable volumes](resources.md#probes-exec-files-and-shutdown).
 
-## Tested runtime images
+## Runtime images
 
-Brewlet's .NET runtime rotation examples use Microsoft
-`mcr.microsoft.com/dotnet/runtime` 10.0 images adapted for Brewlet
-([fixture digests](../integration-tests/fixtures/runtimes/rotation.json)).
-These are test inputs, not a security recommendation.
+This guide uses Microsoft's Ubuntu chiseled image,
+`mcr.microsoft.com/dotnet/runtime:10.0-noble-chiseled`, which can be approved
+unchanged. It is distroless, has no shell or set-ID binaries, and runs as the
+non-root `app` user (UID 1654). Its `ENTRYPOINT` is `/usr/bin/dotnet`, which
+shapes the [launch descriptor](#write-the-launch-descriptor) below.
+
+The default Debian-based `mcr.microsoft.com/dotnet/runtime` tags are rejected:
+they contain setuid tools such as `chage`, `su` and `mount`. The provisioner
+logs `runtime setuid/setgid entry usr/bin/chage` and the NodeProfile stays
+`Provisioning`. If you need such an image, remove the set-ID bits in your
+golden image pipeline, as the
+[fixture Dockerfiles](https://github.com/microsoft/brewlet/tree/main/integration-tests/fixtures/runtimes)
+do.
 
 The .NET example fixture runs weekly against `main` in the
-[language example workflow](https://github.com/microsoft/brewlet/blob/main/.github/workflows/language-e2e.yml). It does not gate pull
-requests or releases; Python is the only qualification fixture (see
-[verification](verification.md)).
+[language example workflow](https://github.com/microsoft/brewlet/blob/main/.github/workflows/language-e2e.yml),
+using those adapted Debian-based 10.0 images
+([fixture digests](../integration-tests/fixtures/runtimes/rotation.json)). It
+does not gate pull requests or releases; Python is the only qualification
+fixture (see [verification](verification.md)). These images are test inputs,
+not a security recommendation.
 
-Always use the runtime ID, `dotnet` path and platforms supplied by your
-platform team. This guide assumes a runtime that provides `/usr/bin/dotnet`
-under the example ID `dotnet-10`.
+Always use the runtime ID and platforms supplied by your platform team. This
+guide assumes the chiseled runtime under the example ID `dotnet-10`.
 
 ## Publish the application
 
@@ -85,9 +96,6 @@ Save as `launch.json`:
 {
   "schemaVersion": 1,
   "process": {
-    "command": [
-      "/usr/bin/dotnet"
-    ],
     "args": [
       "/app/App.dll"
     ],
@@ -96,9 +104,14 @@ Save as `launch.json`:
 }
 ```
 
-`Greeting.dll` must resolve beside `App.dll`, so both layers map to `/app`. A
-self-contained executable would use its own path as `command` and has its
-own loader, native-library and platform requirements.
+The descriptor has no `command`, because the runtime image `ENTRYPOINT`
+(`/usr/bin/dotnet`) always prefixes argv. Adding `"command": ["dotnet"]`
+would start `dotnet dotnet /app/App.dll`, and the Pod would crash with
+`The application 'dotnet' does not exist`. A runtime image without an
+`ENTRYPOINT`, such as the Debian-based tags, needs
+`"command": ["/usr/bin/dotnet"]` instead.
+
+`Greeting.dll` must resolve beside `App.dll`, so both layers map to `/app`.
 
 ## Build and push
 
@@ -119,6 +132,29 @@ A .NET assembly is not automatically platform-independent: RID-specific
 assets, P/Invoke and native libraries still need compatible Linux targets.
 Dependencies are assembled into the application when you build the image;
 Brewlet never runs NuGet restore at container startup.
+
+## Approve the runtime
+
+The platform team approves the chiseled runtime by digest, with its non-root
+user, and offers it on a pool:
+
+```yaml
+apiVersion: node.brewlet.sh/v1alpha1
+kind: RuntimeImage
+metadata:
+  name: dotnet-10
+spec:
+  source:
+    image: mcr.microsoft.com/dotnet/runtime@sha256:<10.0-noble-chiseled-digest>
+  volumeMountPaths: ["/tmp"]
+  user: {uid: 1654, gid: 1654}
+```
+
+Add `dotnet-10` to a NodeProfile's `runtimeImages`, as described in
+[runtime images and pools](runtime-images.md). A .NET patch release is then a
+platform change: approve the new chiseled digest and replace Pods, without
+rebuilding the application (see
+[rotate without rebuilding](operations.md#rotate-without-rebuilding-application-bytes)).
 
 ## Deploy
 
@@ -159,8 +195,8 @@ Registry credentials, non-root defaults and volumes work as described in
 
 The sample has its own HTTP listener and does not need ASP.NET Core. An
 ASP.NET Core application must select a runtime image that includes the
-ASP.NET Core framework; a plain .NET runtime image is not interchangeable with
-it.
+ASP.NET Core framework, such as `mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled`;
+a plain .NET runtime image is not interchangeable with it.
 
 ## Verify
 
@@ -172,8 +208,9 @@ it.
       /app/App.dll --probe "two words"
     ```
 
-    The output includes `"arguments":["--probe","two words"]` and a numeric,
-    non-root `uid`.
+    The output includes `"arguments":["--probe","two words"]` and the chiseled
+    image's non-root `"uid":1654`. `kubectl exec` does not pass through the
+    runtime `ENTRYPOINT`, so it names `/usr/bin/dotnet` explicitly.
 
 2. Forward the port and query the service from another terminal:
 
@@ -192,6 +229,9 @@ it.
 
 - The SDK used to publish and the runtime used to deploy are separate choices.
   Pin the SDK and select a compatible runtime ID explicitly.
+- Chiseled images set `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=true` and omit
+  ICU and time zone data. If your application needs culture-specific
+  formatting or time zones, approve the `10.0-noble-chiseled-extra` variant.
 - Framework-dependent, self-contained, single-file and Native AOT outputs have
   different loader and native-asset needs. This guide covers only the
   framework-dependent case.

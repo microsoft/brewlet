@@ -3,7 +3,8 @@
 Brewlet has no built-in language modes. For every language you:
 
 1. Build your program and resolve its dependencies with your usual tools.
-2. Write a `launch.json` with explicit executable and file paths.
+2. Write a `launch.json` with explicit file paths. If the runtime does not
+   supply an entrypoint, specify the executable.
 3. Package and push with `brewlet build` and `brewlet push`, declaring only
    platforms on which your files actually work.
 4. Deploy with an approved runtime ID that provides a compatible execution
@@ -73,16 +74,15 @@ uses stdlib Python and needs no host Python package installation.
 
 ## Java
 
-Read the [complete Java guide](java.md). For a runtime providing `/usr/bin/java`,
-a thin-JAR classpath descriptor is:
+Read the [complete Java guide](java.md). The Microsoft Build of OpenJDK image
+`mcr.microsoft.com/openjdk/jdk:25-distroless` sets
+`ENTRYPOINT ["/usr/jdk/bin/java"]`, so a thin-JAR classpath descriptor only
+supplies arguments:
 
 ```json
 {
   "schemaVersion": 1,
   "process": {
-    "command": [
-      "/usr/bin/java"
-    ],
     "args": [
       "--class-path",
       "/app/app.jar:/app/lib/*",
@@ -130,16 +130,15 @@ runtime/architecture outside Brewlet and package the actual layout explicitly.
 
 ## .NET
 
-Read the [complete .NET guide](dotnet.md). For a runtime explicitly providing
-`/usr/bin/dotnet`, the launch descriptor is:
+Read the [complete .NET guide](dotnet.md). Microsoft's chiseled images, such
+as `mcr.microsoft.com/dotnet/runtime:10.0-noble-chiseled`, are distroless,
+non-root and set `ENTRYPOINT ["/usr/bin/dotnet"]`, so the launch descriptor
+supplies only the assembly:
 
 ```json
 {
   "schemaVersion": 1,
   "process": {
-    "command": [
-      "/usr/bin/dotnet"
-    ],
     "args": [
       "/app/App.dll"
     ],
@@ -147,6 +146,9 @@ Read the [complete .NET guide](dotnet.md). For a runtime explicitly providing
   }
 }
 ```
+
+For a runtime image without that `ENTRYPOINT`, add
+`"command": ["/usr/bin/dotnet"]`.
 
 Publish compatible framework-dependent application bytes and preserve the
 required managed/native assets. Package all of these files in app layers under
