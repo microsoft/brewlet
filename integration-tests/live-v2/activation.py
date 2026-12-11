@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Actual unsafe none-policy denial, managed activation and byte-exact restoration."""
+"""Actual managed activation and byte-exact restoration, including delayed CRI startup."""
 
 import argparse
 import copy
@@ -15,6 +15,55 @@ import tomllib
 import delivery
 from harness import FENCE, IDS, ROOT, STORE, Failure, Harness, require
 from lifecycle import daemon_signal_command, orphan_signal_command
+
+
+def configure_delayed_cri(h):
+    dropin = "/etc/systemd/system/containerd.service.d"
+    wrapper = "/run/brewlet-e2e-delayed-containerd"
+    h.node_exec("mkdir", "-p", dropin)
+    h.node_exec("sh", "-ec", 'set -C; cat > "$1"', "fixture", wrapper, input=(
+        "set -eu\n"
+        "gap=no\n"
+        "if systemctl is-active --quiet containerd && test ! -e /run/containerd/containerd.sock; "
+        "then gap=yes; fi\n"
+        'echo "brewlet-e2e-containerd-start $INVOCATION_ID $gap"\n'
+        'test "$gap" = yes\n'
+        "sleep 5\n"
+        "exec /usr/local/bin/containerd\n"))
+    h.node_exec("sh", "-ec", 'set -C; cat > "$1"', "fixture", dropin + "/99-brewlet-e2e.conf",
+                input=f"[Service]\nType=simple\nExecStart=\nExecStart=/bin/sh {wrapper}\n")
+    h.node_exec("systemctl", "daemon-reload")
+    require(h.node_exec("systemctl", "show", "containerd", "-p", "Type",
+                        "--value").stdout.strip() == "simple",
+            "delayed CRI fixture must use a real Type=simple unit")
+
+
+def delayed_cri_starts(h):
+    logs = h.node_exec("journalctl", "--boot", "--unit=containerd", "--output=cat",
+                       "--no-pager", "--grep=^brewlet-e2e-containerd-start ").stdout.splitlines()
+    starts = []
+    for line in logs:
+        entry = re.fullmatch(r"brewlet-e2e-containerd-start ([0-9a-f]{32}) yes", line)
+        require(entry is not None, f"containerd did not start active with the CRI socket absent: {line}")
+        starts.append(entry[1])
+    return starts
+
+
+def wait_delayed_restart(h, before, description, ready):
+    def observed():
+        complete = ready()
+        starts = delayed_cri_starts(h)
+        require(starts[:len(before)] == before and len(starts) <= len(before) + 1,
+                f"unexpected containerd restarts during {description}: {before} -> {starts}")
+        if not complete:
+            return False
+        current = h.node_exec("systemctl", "show", "containerd", "-p", "InvocationID",
+                              "--value").stdout.strip()
+        require(len(starts) == len(before) + 1 and current == starts[-1],
+                f"{description} did not complete on a new invocation with a CRI startup gap")
+        return starts
+
+    return h.wait(description, observed, timeout=180)
 
 
 def unsafe_retention_config(dumped):
@@ -339,7 +388,7 @@ def cache_lifetime(h, pod):
            h.get("pod", "cache-recreated", h.namespace, absent=True) is None)
 
 
-def exercise(h, original):
+def exercise(h, original, *, type_simple=False):
     digest = hashlib.sha256(original.encode()).hexdigest()
     h.run(["helm", "--kubeconfig", h.kubeconfig, "--kube-context", h.context,
            "upgrade", h.cluster, ROOT / "kubernetes/charts/brewlet", "-n", h.control_namespace,
@@ -349,7 +398,8 @@ def exercise(h, original):
     h.kubectl("label", "node", h.node, "brewlet.test/pool=" + h.run_id)
     h.kubectl("taint", "node", h.node, FENCE + "=provisioning:NoSchedule")
     profile = h.profile_object()
-    profile["spec"]["runtimeImages"] = [{"id": IDS["python"], "install": "OnDemand"}]
+    profile["spec"]["runtimeImages"] = [{"id": IDS["python"],
+                                         "install": "Eager" if type_simple else "OnDemand"}]
     profile["spec"]["rollout"]["containerdRestart"] = "none"
     created = h.apply(profile)
 
@@ -377,9 +427,28 @@ def exercise(h, original):
     current = h.get("nodeprofile", h.profile)
     spec = copy.deepcopy(current["spec"])
     spec["rollout"]["containerdRestart"] = "validated"
+    if type_simple:
+        before = delayed_cri_starts(h)
+        require(len(before) == 1, f"expected only the fixture's initial containerd restart: {before}")
     h.replace_inventory_spec(current, spec)
-    h.wait("normal validated activation repairs cold-start prerequisite", lambda:
-           h.advertised(IDS["python"], "available"))
+
+    def activated():
+        if not h.advertised(IDS["python"], "ready" if type_simple else "available"):
+            return False
+        if not type_simple:
+            return True
+        current = h.get("nodeprofile", h.profile)
+        return (any(c["type"] == "Ready" and c["status"] == "True"
+                    for c in current.get("status", {}).get("conditions", []))
+                and not any(t["key"] == FENCE for t in h.node_snapshot()["spec"].get("taints", [])))
+
+    if type_simple:
+        activation_starts = wait_delayed_restart(h, before, "Type=simple activation becomes Ready", activated)
+        h.record("Type=simple activation waits for CRI and releases the startup fence",
+                 {"containerdInvocationID": activation_starts[-1],
+                  "containerdRestarts": len(activation_starts) - len(before)}, ["RUN-10"])
+    else:
+        h.wait("normal validated activation repairs cold-start prerequisite", activated)
     dumped = tomllib.loads(h.node_exec("containerd", "config", "dump").stdout)
     section = (dumped["plugins"]["io.containerd.cri.v1.images"] if dumped["version"] == 3
                else dumped["plugins"]["io.containerd.grpc.v1.cri"]["containerd"])
@@ -390,26 +459,42 @@ def exercise(h, original):
     h.assert_report(h.http("activation-probe"), "python", arguments=[], cwd="/app")
     h.record("managed activation enables effective packed retention before a real cold application",
              {"originalConfigSHA256": digest}, ["RUN-10"])
-    cache_lifetime(h, pod)
-    killed_shim_recovery(h)
-    failed_rotation_recovery(h)
+    if type_simple:
+        h.delete("pod", "activation-probe", h.namespace)
+        h.wait("activation probe drains normally", lambda:
+               h.get("pod", "activation-probe", h.namespace, absent=True) is None)
+    else:
+        cache_lifetime(h, pod)
+        killed_shim_recovery(h)
+        failed_rotation_recovery(h)
     h.delete("nodeprofile", h.profile)
-    h.wait("managed activation production cleanup finalizes", lambda:
-           h.get("nodeprofile", h.profile, absent=True) is None)
+
+    def finalized():
+        return h.get("nodeprofile", h.profile, absent=True) is None
+
+    if type_simple:
+        cleanup_starts = wait_delayed_restart(h, activation_starts, "Type=simple cleanup finalizes", finalized)
+    else:
+        h.wait("managed activation production cleanup finalizes", finalized)
     require(file_digest(h) == digest, "cleanup did not restore exact original config bytes")
     require(not h.node_snapshot()["metadata"].get("labels", {}).get("brewlet.sh/owner-uid"),
             "activation cleanup retained original claim")
     require(h.node_exec("test", "!", "-e", "/usr/local/bin/containerd-shim-brewlet-v2",
                         check=False).returncode == 0, "activation cleanup retained owned shim")
     h.node_exec("crictl", "info")
+    if type_simple:
+        h.record("Type=simple cleanup waits for CRI after restoring containerd",
+                 {"containerdInvocationID": cleanup_starts[-1],
+                  "containerdRestarts": len(cleanup_starts) - len(activation_starts)}, ["OWN-02"])
     h.result["productionCleanupVerified"] = True
     h.record("actual production cleanup restores exact original containerd bytes and live service",
              {"restoredConfigSHA256": digest, "nodeUID": h.node_uid}, ["RUN-10", "OWN-02"])
 
 
-def run(work):
+def run(work, *, type_simple=False):
     h = Harness(work)
-    h.result.update(selectedScenario="activation", selectedLanguages=list(h.languages))
+    h.result.update(selectedScenario="activation-type-simple" if type_simple else "activation",
+                    selectedLanguages=list(h.languages))
     h.result["gaps"].append("Focused activation/retention case; complete and companion suites are separate")
     status = 1
     try:
@@ -420,13 +505,15 @@ def run(work):
         require(h.node_snapshot()["metadata"]["uid"] == h.node_uid, "owned Node changed")
         original = unsafe_retention_config(h.node_exec("containerd", "config", "dump").stdout)
         h.node_exec("/bin/sh", "-ec", 'cat > /etc/containerd/config.toml', input=original)
+        if type_simple:
+            configure_delayed_cri(h)
         h.node_exec("systemctl", "restart", "containerd", timeout=90)
         h.wait("fixture unsafe-config daemon restart completes", lambda:
                h.node_exec("crictl", "info", check=False).returncode == 0)
         for phase, action in (("build", h.prepare_images),
                               ("delivery-bootstrap", lambda: delivery.bootstrap(h)),
                               ("install", h.install),
-                              ("activation-contract", lambda: exercise(h, original))):
+                              ("activation-contract", lambda: exercise(h, original, type_simple=type_simple))):
             h.phase = phase
             action()
         h.result["outcome"] = "passed"
@@ -453,10 +540,13 @@ def run(work):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", required=True, type=Path)
+    parser.add_argument("--type-simple", action="store_true",
+                        help="verify activation and cleanup with containerd CRI delayed after restart")
 
     def interrupted(signum, frame):
         raise Failure("activation acceptance interrupted by signal " + str(signum))
 
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
-    raise SystemExit(run(parser.parse_args().work))
+    args = parser.parse_args()
+    raise SystemExit(run(args.work, type_simple=args.type_simple))

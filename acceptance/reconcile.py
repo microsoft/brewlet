@@ -29,6 +29,7 @@ LIVE_SUITES = {
     "uninstall": ["E2E-06", "FENCE-04", "LEASE-03", "OWN-04"],
     "retirement": ["FENCE-01", "OWN-01", "OWN-02", "OWN-03", "OWN-04"],
     "activation": ["LEASE-02", "LEASE-03", "OD-01", "OWN-02", "PROF-02", "RUN-06", "RUN-09", "RUN-10"],
+    "activation-simple": ["OWN-02", "RUN-10"],
 }
 
 

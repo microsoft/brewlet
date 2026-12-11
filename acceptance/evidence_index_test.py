@@ -78,7 +78,7 @@ class ArtifactTests(unittest.TestCase):
         for name in ("e2e-amd64-pr-", "e2e-amd64-control-", "checks-unrelated-"):
             with self.assertRaises(ValueError):
                 index.artifact_files(name + "a" * 40, "a" * 40)
-        self.assertEqual(29, len(index.required_files()))
+        self.assertEqual(31, len(index.required_files()))
         self.assertNotIn("pr-e2e-amd64.json", index.required_files())
 
     def test_documentation_receipts_come_from_the_standalone_website_workflow(self):
@@ -179,6 +179,13 @@ class IndexedAcceptanceTests(unittest.TestCase):
             for suite, (_, scenario, languages) in qualify.SUITES.items():
                 receipt = {**copy.deepcopy(base), "architecture": architecture,
                            "selectedScenario": scenario, "selectedLanguages": list(languages)}
+                if suite == "activation-simple":
+                    receipt["assertions"] = [
+                        {"name": "Type=simple activation waits for CRI and releases the startup fence",
+                         "outcome": "passed", "requirements": ["RUN-10"]},
+                        {"name": "Type=simple cleanup waits for CRI after restoring containerd",
+                         "outcome": "passed", "requirements": ["OWN-02"]},
+                    ]
                 if suite == "tutorial":
                     receipt["scope"] = "integration"
                 if suite == "core":

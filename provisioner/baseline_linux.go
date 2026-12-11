@@ -20,6 +20,10 @@ import (
 type HostBaseline struct{ HostRoot string }
 
 func (b HostBaseline) Validate(ctx context.Context) error {
+	return b.validate(ctx, false)
+}
+
+func (b HostBaseline) validate(ctx context.Context, waitForReady bool) error {
 	cmd := exec.CommandContext(ctx, "nsenter", "--mount="+b.HostRoot+"/proc/1/ns/mnt", "--root="+b.HostRoot+"/proc/1/root", "--wd=/", "--", "containerd", "config", "dump")
 	output, err := cmd.Output()
 	if err != nil {
@@ -28,7 +32,7 @@ func (b HostBaseline) Validate(ctx context.Context) error {
 	if err := validateEffectiveConfig(output); err != nil {
 		return err
 	}
-	live, err := hostCRIStatus(ctx, b.HostRoot, true)
+	live, err := hostCRIStatus(ctx, b.HostRoot, true, waitForReady)
 	if err != nil {
 		return fmt.Errorf("running CRI handler validation: %w", err)
 	}

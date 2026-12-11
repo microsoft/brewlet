@@ -27,6 +27,7 @@ type activationRecord struct {
 	PreviousBinary     string `json:"previousBinary,omitempty"`
 	PreviousBinaryFile string `json:"previousBinaryFile,omitempty"`
 	RestartRequired    bool   `json:"restartRequired"`
+	RestartPending     bool   `json:"restartPending,omitempty"`
 	ConfigChanged      bool   `json:"configChanged"`
 	Phase              string `json:"phase"`
 }
@@ -41,7 +42,7 @@ type HostActivation struct {
 	NodeUID          string
 	runHost          func(context.Context, ...string) error
 	runCRI           func(context.Context, bool) error
-	validateBaseline func(context.Context) error
+	validateBaseline func(context.Context, bool) error
 }
 
 func (a HostActivation) journal() string { return filepath.Join(a.InventoryRoot, ".host") }
@@ -73,19 +74,29 @@ func (a HostActivation) host(ctx context.Context, args ...string) error {
 	return nil
 }
 
-func (a HostActivation) checkCRI(ctx context.Context, verbose bool) error {
+func (a HostActivation) checkCRI(ctx context.Context, verbose, waitForReady bool) error {
 	if a.runCRI != nil {
 		return a.runCRI(ctx, verbose)
 	}
-	_, err := hostCRIStatus(ctx, a.HostRoot, verbose)
+	_, err := hostCRIStatus(ctx, a.HostRoot, verbose, waitForReady)
 	return err
+}
+
+func (a HostActivation) validateHostBaseline(ctx context.Context, restarted bool) error {
+	if a.validateBaseline != nil {
+		return a.validateBaseline(ctx, restarted)
+	}
+	return (HostBaseline{HostRoot: a.HostRoot}).validate(ctx, restarted)
 }
 
 // restartContainerd clears systemd's start rate limit first so back-to-back
 // activation and rollback restarts cannot leave containerd in start-limit-hit.
 func (a HostActivation) restartContainerd(ctx context.Context) error {
 	_ = a.host(ctx, "systemctl", "reset-failed", "containerd")
-	return a.host(ctx, "systemctl", "restart", "containerd")
+	if err := a.host(ctx, "systemctl", "restart", "containerd"); err != nil {
+		return fmt.Errorf("restarting containerd: %w", err)
+	}
+	return nil
 }
 func fileHash(path string) (string, error) {
 	if err := trustedFile(path); err != nil {
@@ -309,7 +320,7 @@ func (a HostActivation) Ensure(ctx context.Context, policy string, fence func(co
 			return fmt.Errorf("host activation prerequisite missing: %w", err)
 		}
 	}
-	if err := a.checkCRI(ctx, false); err != nil {
+	if err := a.checkCRI(ctx, false, false); err != nil {
 		return fmt.Errorf("host activation prerequisite missing: %w", err)
 	}
 	record, err := a.load()
@@ -360,6 +371,7 @@ func (a HostActivation) Ensure(ctx context.Context, policy string, fence func(co
 	if err != nil {
 		return err
 	}
+	resumingApplied := record.Phase == "Applied"
 	binaryHash, binaryErr := fileHash(a.binary())
 	if record.Phase == "Committed" && configHash == record.DesiredConfig && binaryErr == nil && binaryHash == record.DesiredBinary {
 		return nil
@@ -386,8 +398,8 @@ func (a HostActivation) Ensure(ctx context.Context, policy string, fence func(co
 		if err := fence(ctx); err != nil {
 			return err
 		}
-		if err := copyDurable(filepath.Join(a.journal(), "desired-config"), a.config(), 0644); err != nil {
-			return err
+		if record.ConfigChanged && (configHash != record.DesiredConfig || resumingApplied) {
+			record.RestartPending = true
 		}
 	}
 	record.Phase = "Applied"
@@ -397,6 +409,14 @@ func (a HostActivation) Ensure(ctx context.Context, policy string, fence func(co
 	if err := a.save(record); err != nil {
 		return err
 	}
+	if record.RestartRequired {
+		if err := fence(ctx); err != nil {
+			return err
+		}
+		if err := copyDurable(filepath.Join(a.journal(), "desired-config"), a.config(), 0644); err != nil {
+			return err
+		}
+	}
 	activate := func() error {
 		if err := fence(ctx); err != nil {
 			return err
@@ -404,7 +424,19 @@ func (a HostActivation) Ensure(ctx context.Context, policy string, fence func(co
 		if err := a.host(ctx, "containerd", "config", "dump"); err != nil {
 			return err
 		}
-		if record.ConfigChanged && configHash != record.DesiredConfig {
+		restart := record.RestartPending ||
+			(record.ConfigChanged && configHash != record.DesiredConfig) ||
+			(resumingApplied && record.ConfigChanged && record.RestartRequired)
+		if restart {
+			if !record.RestartPending {
+				record.RestartPending = true
+				if err := fence(ctx); err != nil {
+					return err
+				}
+				if err := a.save(record); err != nil {
+					return err
+				}
+			}
 			if err := fence(ctx); err != nil {
 				return err
 			}
@@ -412,11 +444,7 @@ func (a HostActivation) Ensure(ctx context.Context, policy string, fence func(co
 				return err
 			}
 		}
-		validate := a.validateBaseline
-		if validate == nil {
-			validate = (HostBaseline{HostRoot: a.HostRoot}).Validate
-		}
-		if err := validate(ctx); err != nil {
+		if err := a.validateHostBaseline(ctx, restart); err != nil {
 			return err
 		}
 		if err := fence(ctx); err != nil {
@@ -424,6 +452,7 @@ func (a HostActivation) Ensure(ctx context.Context, policy string, fence func(co
 		}
 		committed := record
 		committed.Phase = "Committed"
+		committed.RestartPending = false
 		committed.PreviousBinary = ""
 		committed.PreviousBinaryFile = ""
 		if err := a.save(committed); err != nil {
@@ -466,15 +495,15 @@ func (a HostActivation) restorePrevious(ctx context.Context, record activationRe
 		if err := fence(ctx); err != nil {
 			return err
 		}
+		record.RestartPending = true
+		if err := a.save(record); err != nil {
+			return err
+		}
 		if err := a.restartContainerd(ctx); err != nil {
 			return err
 		}
 	}
-	validate := a.validateBaseline
-	if validate == nil {
-		validate = (HostBaseline{HostRoot: a.HostRoot}).Validate
-	}
-	if err := validate(ctx); err != nil {
+	if err := a.validateHostBaseline(ctx, record.RestartRequired); err != nil {
 		return err
 	}
 	record.DesiredBinary = record.PreviousBinary
@@ -482,6 +511,7 @@ func (a HostActivation) restorePrevious(ctx context.Context, record activationRe
 	record.PreviousBinary = ""
 	record.PreviousBinaryFile = ""
 	record.Phase = "Committed"
+	record.RestartPending = false
 	if err := fence(ctx); err != nil {
 		return err
 	}
@@ -543,13 +573,17 @@ func (a HostActivation) Restore(ctx context.Context, fence func(context.Context)
 		if err := fence(ctx); err != nil {
 			return err
 		}
+		record.RestartPending = true
+		if err := a.save(record); err != nil {
+			return err
+		}
 		if err := a.restartContainerd(ctx); err != nil {
 			return err
 		}
 		if err := a.host(ctx, "systemctl", "is-active", "--quiet", "containerd"); err != nil {
 			return err
 		}
-		if err := a.checkCRI(ctx, true); err != nil {
+		if err := a.checkCRI(ctx, true, true); err != nil {
 			return err
 		}
 	}
@@ -563,6 +597,7 @@ func (a HostActivation) Restore(ctx context.Context, fence func(context.Context)
 		return err
 	}
 	record.Phase = "Restored"
+	record.RestartPending = false
 	if err := a.save(record); err != nil {
 		return err
 	}

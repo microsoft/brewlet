@@ -28,6 +28,7 @@ type fakeCRIRuntime struct {
 	info     map[string]string
 	failAt   map[int]bool
 	block    bool
+	stop     func()
 }
 
 func (f *fakeCRIRuntime) Status(ctx context.Context, request *runtimeapi.StatusRequest) (*runtimeapi.StatusResponse, error) {
@@ -52,20 +53,28 @@ func (f *fakeCRIRuntime) Status(ctx context.Context, request *runtimeapi.StatusR
 
 func startFakeCRI(t *testing.T, root string) *fakeCRIRuntime {
 	t.Helper()
-	dir := filepath.Join(root, "run/containerd")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	listener, err := net.Listen("unix", filepath.Join(dir, "containerd.sock"))
+	fake, server, err := newFakeCRIServer(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fake := &fakeCRIRuntime{info: map[string]string{"config": validCRIConfig}, failAt: make(map[int]bool)}
-	server := grpc.NewServer()
-	runtimeapi.RegisterRuntimeServiceServer(server, fake)
-	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
 	return fake
+}
+
+func newFakeCRIServer(root string) (*fakeCRIRuntime, *grpc.Server, error) {
+	dir := filepath.Join(root, "run/containerd")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, nil, err
+	}
+	listener, err := net.Listen("unix", filepath.Join(dir, "containerd.sock"))
+	if err != nil {
+		return nil, nil, err
+	}
+	server := grpc.NewServer()
+	fake := &fakeCRIRuntime{info: map[string]string{"config": validCRIConfig}, failAt: make(map[int]bool), stop: server.Stop}
+	runtimeapi.RegisterRuntimeServiceServer(server, fake)
+	go func() { _ = server.Serve(listener) }()
+	return fake, server, nil
 }
 
 func shortCRIRoot(t *testing.T) string {
@@ -81,14 +90,14 @@ func shortCRIRoot(t *testing.T) string {
 func TestHostCRIStatusUsesUnixSocketAndHonorsFailures(t *testing.T) {
 	root := shortCRIRoot(t)
 	fake := startFakeCRI(t, root)
-	response, err := hostCRIStatus(context.Background(), root, true)
+	response, err := hostCRIStatus(context.Background(), root, true, false)
 	if err != nil || response.Info["config"] != validCRIConfig {
 		t.Fatalf("verbose CRI status: %v, %v", response, err)
 	}
 	fake.mu.Lock()
 	fake.failAt[2] = true
 	fake.mu.Unlock()
-	if _, err := hostCRIStatus(context.Background(), root, false); err == nil || !strings.Contains(err.Error(), "injected CRI failure") {
+	if _, err := hostCRIStatus(context.Background(), root, false, true); status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "injected CRI failure") {
 		t.Fatalf("CRI RPC failure not surfaced: %v", err)
 	}
 	fake.mu.Lock()
@@ -96,16 +105,49 @@ func TestHostCRIStatusUsesUnixSocketAndHonorsFailures(t *testing.T) {
 	fake.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := hostCRIStatus(ctx, root, true); status.Code(err) != codes.DeadlineExceeded {
+	if _, err := hostCRIStatus(ctx, root, true, false); status.Code(err) != codes.DeadlineExceeded {
 		t.Fatalf("CRI deadline not honored: %v", err)
 	}
 	cancelled, cancelNow := context.WithCancel(context.Background())
 	cancelNow()
-	if _, err := hostCRIStatus(cancelled, root, false); status.Code(err) != codes.Canceled {
+	missing := shortCRIRoot(t)
+	if _, err := hostCRIStatus(cancelled, missing, false, true); status.Code(err) != codes.Canceled {
 		t.Fatalf("CRI cancellation not honored: %v", err)
 	}
-	if _, err := hostCRIStatus(context.Background(), shortCRIRoot(t), false); err == nil || !strings.Contains(err.Error(), "containerd.sock") {
+	failFast, cancelFailFast := context.WithTimeout(context.Background(), time.Second)
+	defer cancelFailFast()
+	if _, err := hostCRIStatus(failFast, missing, false, false); status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "containerd.sock") {
 		t.Fatalf("missing socket not reported: %v", err)
+	}
+}
+
+func TestHostCRIStatusWaitsForLateSocketAcrossReconnects(t *testing.T) {
+	root := shortCRIRoot(t)
+	socket := filepath.Join(root, "run/containerd/containerd.sock")
+	type startup struct {
+		fake   *fakeCRIRuntime
+		server *grpc.Server
+		err    error
+	}
+	started := make(chan startup, 1)
+	go func() {
+		time.Sleep(1300 * time.Millisecond)
+		fake, server, err := newFakeCRIServer(root)
+		started <- startup{fake: fake, server: server, err: err}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	response, err := hostCRIStatus(ctx, root, false, true)
+	server := <-started
+	if server.err != nil {
+		t.Fatal(server.err)
+	}
+	t.Cleanup(server.server.Stop)
+	if err != nil || response == nil {
+		t.Fatalf("CRI did not connect after delayed socket startup: %v", err)
+	}
+	if _, err := os.Stat(socket); err != nil {
+		t.Fatalf("delayed test socket was not created: %v", err)
 	}
 }
 
@@ -151,6 +193,56 @@ func TestActivationAndRestorationWithoutHostCrictl(t *testing.T) {
 	defer fake.mu.Unlock()
 	if len(fake.requests) != 3 || fake.requests[0] || !fake.requests[1] || !fake.requests[2] {
 		t.Fatalf("unexpected preflight, baseline, and restoration requests: %v", fake.requests)
+	}
+}
+
+func TestActivationAndRestorationWaitForDelayedCRI(t *testing.T) {
+	a, original, fake := activationWithCRI(t)
+	restarted := make(chan struct{}, 4)
+	a.runHost = func(_ context.Context, args ...string) error {
+		if strings.Join(args, " ") == "systemctl restart containerd" {
+			fake.stop()
+			select {
+			case restarted <- struct{}{}:
+			default:
+				return errors.New("unexpected repeated restart")
+			}
+		}
+		return nil
+	}
+	fence := func(context.Context) error { return nil }
+	run := func(operation func(context.Context) error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- operation(ctx) }()
+		select {
+		case <-restarted:
+		case err := <-done:
+			t.Fatalf("operation returned before restarting containerd: %v", err)
+		case <-ctx.Done():
+			t.Fatal("operation did not restart containerd")
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("operation returned before CRI was listening: %v", err)
+		case <-time.After(150 * time.Millisecond):
+		}
+		next := startFakeCRI(t, a.HostRoot)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if len(restarted) != 0 {
+			t.Fatal("delayed CRI caused an extra restart")
+		}
+		fake = next
+	}
+	run(func(ctx context.Context) error { return a.Ensure(ctx, "validated", fence) })
+	run(func(ctx context.Context) error { return a.Restore(ctx, fence) })
+	config, err := os.ReadFile(a.config())
+	if err != nil || string(config) != string(original) {
+		t.Fatalf("original config not restored: %v", err)
 	}
 }
 
@@ -208,6 +300,24 @@ func TestActivationCRIFailuresPreserveTransaction(t *testing.T) {
 		config, err := os.ReadFile(a.config())
 		if err != nil || string(config) != string(original) {
 			t.Fatalf("retry failed to restore config: %v", err)
+		}
+	})
+	t.Run("restore retains journal when CRI never listens", func(t *testing.T) {
+		a, _, fake := activationWithCRI(t)
+		fence := func(context.Context) error { return nil }
+		if err := a.Ensure(context.Background(), "validated", fence); err != nil {
+			t.Fatal(err)
+		}
+		fake.stop()
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		err := a.Restore(ctx, fence)
+		if status.Code(err) != codes.DeadlineExceeded || !strings.Contains(err.Error(), "after containerd restart") {
+			t.Fatalf("expected a bounded post-restart CRI error: %v", err)
+		}
+		record, err := a.load()
+		if err != nil || record.Phase != "Committed" {
+			t.Fatalf("restore did not retain the retryable journal: %v, %v", record, err)
 		}
 	})
 }

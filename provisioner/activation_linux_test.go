@@ -61,7 +61,7 @@ func activationFixture(t *testing.T) (HostActivation, []byte, *[]string) {
 	a := HostActivation{HostRoot: filepath.Join(dir, "host"), InventoryRoot: filepath.Join(dir, "runtimes"), SourceBinary: source, ProfileUID: "profile-one", NodeUID: "node-one", runHost: func(_ context.Context, args ...string) error {
 		calls = append(calls, strings.Join(args, " "))
 		return nil
-	}, runCRI: func(context.Context, bool) error { return nil }, validateBaseline: func(context.Context) error { return nil }}
+	}, runCRI: func(context.Context, bool) error { return nil }, validateBaseline: func(context.Context, bool) error { return nil }}
 	return a, original, &calls
 }
 func TestActivationJournalCommitAndRestorationUnit(t *testing.T) {
@@ -162,7 +162,7 @@ func TestVersionedRetentionActivationRestoresAndRollsBackExactBytesUnit(t *testi
 				if err := os.WriteFile(a.config(), original, 0644); err != nil {
 					t.Fatal(err)
 				}
-				a.validateBaseline = func(context.Context) error {
+				a.validateBaseline = func(context.Context, bool) error {
 					current, err := os.ReadFile(a.config())
 					if err != nil {
 						return err
@@ -203,7 +203,7 @@ func TestVersionedRetentionActivationRestoresAndRollsBackExactBytesUnit(t *testi
 func TestActivationRollbackUnit(t *testing.T) {
 	a, original, _ := activationFixture(t)
 	ctx := context.Background()
-	a.validateBaseline = func(context.Context) error { return errors.New("live CRI not forwarding") }
+	a.validateBaseline = func(context.Context, bool) error { return errors.New("live CRI not forwarding") }
 	if err := a.Ensure(ctx, "validated", func(context.Context) error { return nil }); err == nil || !strings.Contains(err.Error(), "rolled back") {
 		t.Fatal(err)
 	}
@@ -237,5 +237,55 @@ func TestActivationLostFenceLeavesPreparedJournalUnit(t *testing.T) {
 	record, err := a.load()
 	if err != nil || record.Phase != "Prepared" {
 		t.Fatal("recovery evidence missing", record, err)
+	}
+}
+
+func TestAppliedActivationRetriesPendingRestartAfterRecoveryUnit(t *testing.T) {
+	a, _, _ := activationFixture(t)
+	panicOnRestart := true
+	a.runHost = func(_ context.Context, args ...string) error {
+		if strings.Join(args, " ") == "systemctl restart containerd" && panicOnRestart {
+			panic("simulated process exit before containerd restart")
+		}
+		return nil
+	}
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != "simulated process exit before containerd restart" {
+				t.Fatalf("expected interrupted restart, recovered %v", recovered)
+			}
+		}()
+		if err := a.Ensure(context.Background(), "validated", func(context.Context) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatal("activation did not reach the simulated process exit")
+	}()
+	record, err := a.load()
+	if err != nil || record.Phase != "Applied" || !record.RestartPending {
+		t.Fatalf("restart intent was not durably recorded: %+v, %v", record, err)
+	}
+
+	panicOnRestart = false
+	restarts := 0
+	waitedForReady := false
+	a.runHost = func(_ context.Context, args ...string) error {
+		if strings.Join(args, " ") == "systemctl restart containerd" {
+			restarts++
+		}
+		return nil
+	}
+	a.validateBaseline = func(_ context.Context, waitForReady bool) error {
+		waitedForReady = waitForReady
+		return nil
+	}
+	if err := a.Ensure(context.Background(), "validated", func(context.Context) error { return nil }); err != nil {
+		t.Fatal("activation recovery failed", err)
+	}
+	record, err = a.load()
+	if err != nil || record.Phase != "Committed" || record.RestartPending {
+		t.Fatalf("recovered activation did not clear restart intent: %+v, %v", record, err)
+	}
+	if restarts != 1 || !waitedForReady {
+		t.Fatalf("recovery did not restart and wait for CRI: restarts=%d waitForReady=%t", restarts, waitedForReady)
 	}
 }
