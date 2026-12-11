@@ -14,7 +14,7 @@ import (
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
-func hostCRIStatus(ctx context.Context, hostRoot string, verbose bool) (*runtimeapi.StatusResponse, error) {
+func hostCRIStatus(ctx context.Context, hostRoot string, verbose, waitForReady bool) (*runtimeapi.StatusResponse, error) {
 	socket := filepath.Join(hostRoot, "run/containerd/containerd.sock")
 	callCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -26,8 +26,11 @@ func hostCRIStatus(ctx context.Context, hostRoot string, verbose bool) (*runtime
 		return nil, fmt.Errorf("host CRI at %s: %w", socket, err)
 	}
 	defer conn.Close()
-	response, err := runtimeapi.NewRuntimeServiceClient(conn).Status(callCtx, &runtimeapi.StatusRequest{Verbose: verbose})
+	response, err := runtimeapi.NewRuntimeServiceClient(conn).Status(callCtx, &runtimeapi.StatusRequest{Verbose: verbose}, grpc.WaitForReady(waitForReady))
 	if err != nil {
+		if waitForReady {
+			return nil, fmt.Errorf("host CRI status at %s after containerd restart: %w", socket, err)
+		}
 		return nil, fmt.Errorf("host CRI status at %s: %w", socket, err)
 	}
 	return response, nil

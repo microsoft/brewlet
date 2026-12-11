@@ -71,7 +71,11 @@ does not supply an invented default or replace the effective-config check.
 editing the config, installing a shim or claiming readiness.
 Every Brewlet-issued containerd restart first runs `systemctl reset-failed` so
 back-to-back activation and rollback restarts cannot leave the unit stopped in
-systemd's `start-limit-hit` state.
+systemd's `start-limit-hit` state. After a successful restart, the provisioner
+allows up to two minutes for its CRI `Status` call. This lets `Type=simple`
+units finish opening the CRI socket after systemd reports success, and lets
+`Type=notify` units proceed as soon as CRI answers. Preflight still fails fast
+if it cannot connect to CRI.
 Failure rolls back while authority remains
 valid; lost authority leaves the journal for the authorized successor.
 Cleanup drains Brewlet tasks (including infrastructure sandboxes), restores the

@@ -383,7 +383,17 @@ readiness. A normal profile spec correction to `validated` must repair effective
 retention before a real cold application starts. Normal production cleanup must
 restore the exact original SHA-256 and live containerd service, not just an
 equivalent rendered config. Offline transform tests are not activation proof.
-The same case uses positive `2s`/`1s` production GC settings to retain actual
+
+To reproduce the post-restart CRI race from [#489](https://github.com/microsoft/brewlet/issues/489),
+run the same case with `--type-simple` and a fresh `--work` directory. Only the
+private kind node is changed: systemd reports containerd active while a wrapper
+records the absent CRI socket and delays starting containerd for five seconds.
+The test requires the Eager profile to become Ready, release the startup fence,
+and run the Python probe. It then verifies byte-exact cleanup and live CRI,
+with exactly one observed restart for activation and one for cleanup. This mode
+omits the cache and shim recovery probes below.
+
+The default case also uses positive `2s`/`1s` production GC settings to retain actual
 leased layer entries beyond grace, then observes normal post-drain collection
 and verified rematerialization of the unchanged application. It reads original
 receipts and real time; it never edits publication times, task leases or clocks.

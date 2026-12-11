@@ -65,13 +65,19 @@ func TestFailedOwnedShimUpgradeRollsBackPreviousCommittedBinaryUnit(t *testing.T
 	if err := os.WriteFile(a.SourceBinary, []byte("bad new shim"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	a.validateBaseline = func(context.Context) error {
+	a.validateBaseline = func(_ context.Context, waitForReady bool) error {
 		hash, err := fileHash(a.binary())
 		if err != nil {
 			return err
 		}
 		if hash != oldHash {
+			if waitForReady {
+				t.Error("upgrade validation without a restart should not wait for CRI")
+			}
 			return errors.New("new shim validation failed")
+		}
+		if !waitForReady {
+			t.Error("rollback validation should wait for CRI after restart")
 		}
 		return nil
 	}
