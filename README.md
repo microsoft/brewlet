@@ -56,15 +56,15 @@ distinct from real-node evidence. See the
 ```text
  Platform operator                   Developer
  -----------------                   ---------
- RuntimeImage: approved runtime      Application + dependencies
- source pinned to an OCI digest      + explicit launch.json
- NodeProfile: placement and policy   packaged as an OCI artifact
+ RuntimeImage: approved runtime      Application and a manifest 
+ image pinned to an OCI digest       launch.json packaged as
+ NodeProfile: placement and policy   an OCI artifact
                |                                   |
                v                                   v
  +----------------------------+      +----------------------------+
- | Node provisioner           |      | OCI registry               |
- | installs the shim and      |      | application layers under   |
- | approved runtime roots     |      | /app and launch metadata   |
+ | Node provisioner           |      | OCI registry for stored    |
+ | installs the shim and      |      | application layers, under  |
+ | approved Runtime-IDs.      |      | /app and launch metadata   |
  +-------------+--------------+      +-------------+--------------+
                |                                   |
                |                                   v
@@ -75,15 +75,15 @@ distinct from real-node evidence. See the
                |                     +-------------+--------------+
                |                                   |
                |                       runtimeClassName: brewlet
-               |                       runtime-image.brewlet.sh/<container-name>: ID
+               |                       runtime-image.brewlet.sh/<container-name>: Runtime-ID
                |                                   |
                v                                   v
  +----------------------------------------------------------------+
  | Brewlet-enabled node                                           |
- | containerd -> Brewlet shim -> approved node-resident runtime     |
+ | containerd -> Brewlet shim -> approved node-resident runtime   |
  +--------------------------------+-------------------------------+
                                   v
-                             Application
+                          Runtime + Application
 ```
 
 1. The platform operator approves `RuntimeImage` inventory with digest-pinned
