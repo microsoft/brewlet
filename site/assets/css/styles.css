@@ -97,6 +97,10 @@ p code, li code, dd code { font-size: .9em; background: var(--cp-accent-soft); b
 .article-callout p { margin-bottom: 0; color: var(--cp-text-muted); }
 .article-callout .article-callout-label { margin-bottom: .375rem; font-size: .75rem; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--cp-accent); }
 .article-callout .button { flex-shrink: 0; }
+.article-callout + .article-callout { margin-top: 1rem; }
+.article-callout-actions { display: flex; flex-shrink: 0; align-items: center; gap: .75rem; }
+.youtube-link { display: inline-flex; color: #ff0033; }
+.youtube-link:hover, .youtube-link:focus-visible { color: #cc0029; }
 .video-play-mark { position: absolute; right: 1rem; bottom: 1rem; display: grid; place-items: center; width: 48px; height: 48px; padding-left: 3px; border-radius: 50%; background: var(--cp-accent); color: var(--cp-accent-fg); }
 .workflow { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2.5rem; list-style-position: inside; padding-left: 0; }
 .workflow li::marker { color: var(--cp-accent); font-weight: 700; }
