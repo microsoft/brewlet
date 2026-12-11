@@ -6,9 +6,9 @@
 | --- | --- | --- | --- |
 | `PR validation` | `pr.yml`, pull requests only | Only the checks, CodeQL languages, real E2E and website build impacted by the PR's changed files; native checks and E2E on amd64 | Fast required PR validation |
 | `Release Gate Tests` | `release-gate-tests.yml`, weekly on `main`, manual dispatch, and called by every release | Every check, every CodeQL language, native producer/kernel checks and Python real E2E on both amd64 and arm64 | Complete end-to-end validation of one immutable commit; the release gate, not promotion qualification |
-| `Kubernetes E2E` | `e2e.yml`, weekly on `main` and manual dispatch | All nine native suites (`complete`) on both amd64 and arm64 by default | Scheduled runs check for regressions; only reviewed manual runs can supply native promotion evidence |
+| `Kubernetes E2E` | `e2e.yml`, weekly on `main` and manual dispatch | All ten native suites (`complete`) on both amd64 and arm64 by default | Scheduled runs check for regressions; only reviewed manual runs can supply native promotion evidence |
 | `Language Example E2E` | `language-e2e.yml`, weekly on `main` and manual dispatch | A matrix job per fixture (Python, Java, Node.js, .NET, PHP, WebAssembly) running its real-node runtime contract and rotation (Java adds the Maven producer; WebAssembly runs the `wasm.py` Wasmtime/Spin examples) | Non-gating weekly coverage; never qualification evidence |
-| `Promotion qualification` | Local `make acceptance` after `evidence_index.py fetch` (no workflow) | All current indexed receipts, all 112 baseline obligations, all 18 native suites | Optional full immutable-candidate qualification before promotion |
+| `Promotion qualification` | Local `make acceptance` after `evidence_index.py fetch` (no workflow) | All current indexed receipts, all 112 baseline obligations, all 20 native suites | Optional full immutable-candidate qualification before promotion |
 
 Both validation workflows reuse the same building blocks: `checks.yml`
 (contracts, Maven, offline Python, legal, producer and kernel checks),
@@ -97,12 +97,13 @@ PR artifacts and failed/debug artifacts are not promotion evidence.
 ## Full native qualification
 
 After the baseline is stable and inputs are frozen, the full requirement remains
-9 suites per architecture on native Linux amd64 and arm64:
+10 suites per architecture on native Linux amd64 and arm64:
 
 `core`, `cold`, `tutorial`, `wasm`, `upstream`, `native`, `uninstall`,
-`retirement`, `activation`.
+`retirement`, `activation`, and `activation-simple` (the delayed-CRI
+`Type=simple` regression).
 
-A manual `complete` dispatch with `architecture=both` produces the 18 receipts in
+A manual `complete` dispatch with `architecture=both` produces the 20 receipts in
 one run. Alternatively, dispatch `complete` separately on each architecture.
 Scheduled runs execute the same suites but are not eligible for the evidence index.
 Use the already completed CI run for ten distinct non-live filenames, plus a

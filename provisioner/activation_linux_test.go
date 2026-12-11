@@ -239,3 +239,53 @@ func TestActivationLostFenceLeavesPreparedJournalUnit(t *testing.T) {
 		t.Fatal("recovery evidence missing", record, err)
 	}
 }
+
+func TestAppliedActivationRetriesPendingRestartAfterRecoveryUnit(t *testing.T) {
+	a, _, _ := activationFixture(t)
+	panicOnRestart := true
+	a.runHost = func(_ context.Context, args ...string) error {
+		if strings.Join(args, " ") == "systemctl restart containerd" && panicOnRestart {
+			panic("simulated process exit before containerd restart")
+		}
+		return nil
+	}
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != "simulated process exit before containerd restart" {
+				t.Fatalf("expected interrupted restart, recovered %v", recovered)
+			}
+		}()
+		if err := a.Ensure(context.Background(), "validated", func(context.Context) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatal("activation did not reach the simulated process exit")
+	}()
+	record, err := a.load()
+	if err != nil || record.Phase != "Applied" || !record.RestartPending {
+		t.Fatalf("restart intent was not durably recorded: %+v, %v", record, err)
+	}
+
+	panicOnRestart = false
+	restarts := 0
+	waitedForReady := false
+	a.runHost = func(_ context.Context, args ...string) error {
+		if strings.Join(args, " ") == "systemctl restart containerd" {
+			restarts++
+		}
+		return nil
+	}
+	a.validateBaseline = func(_ context.Context, waitForReady bool) error {
+		waitedForReady = waitForReady
+		return nil
+	}
+	if err := a.Ensure(context.Background(), "validated", func(context.Context) error { return nil }); err != nil {
+		t.Fatal("activation recovery failed", err)
+	}
+	record, err = a.load()
+	if err != nil || record.Phase != "Committed" || record.RestartPending {
+		t.Fatalf("recovered activation did not clear restart intent: %+v, %v", record, err)
+	}
+	if restarts != 1 || !waitedForReady {
+		t.Fatalf("recovery did not restart and wait for CRI: restarts=%d waitForReady=%t", restarts, waitedForReady)
+	}
+}

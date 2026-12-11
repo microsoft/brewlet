@@ -22,6 +22,12 @@ class SuiteTests(unittest.TestCase):
             for suite, (_, scenario, languages) in qualify.SUITES.items():
                 result = {**copy.deepcopy(self.fixture.result), "architecture": architecture,
                           "selectedScenario": scenario, "selectedLanguages": list(languages)}
+                if suite == "activation-simple":
+                    result["assertions"] = [
+                        {"name": name, "outcome": "passed", "requirements": []}
+                        for name in (
+                            "Type=simple activation waits for CRI and releases the startup fence",
+                            "Type=simple cleanup waits for CRI after restoring containerd")]
                 if suite == "tutorial":
                     result["scope"] = "integration"
                 if suite == "core":
@@ -32,7 +38,7 @@ class SuiteTests(unittest.TestCase):
 
     def test_every_expected_suite_and_both_architectures_can_qualify(self):
         self.assertEqual([], qualify.validate_suites(self.directory, self.root))
-        self.assertEqual(9, len(qualify.COMPLETE))
+        self.assertEqual(10, len(qualify.COMPLETE))
 
     def test_status_inventory_distinguishes_missing_failed_and_qualified_receipts(self):
         (self.directory / "candidate-amd64-cold.json").unlink()
@@ -42,14 +48,22 @@ class SuiteTests(unittest.TestCase):
         failed.write_text(json.dumps(result))
         self.fixture.commit()
         statuses = qualify.suite_statuses(self.directory, self.root)
-        self.assertEqual(18, len(statuses))
-        self.assertEqual(18, len({row["file"] for row in statuses}))
+        self.assertEqual(20, len(statuses))
+        self.assertEqual(20, len({row["file"] for row in statuses}))
         self.assertEqual(1, sum(row["status"] == "missing" for row in statuses))
         self.assertEqual(1, sum(row["status"] == "failed" for row in statuses))
-        self.assertEqual(16, sum(row["status"] == "qualified" for row in statuses))
+        self.assertEqual(18, sum(row["status"] == "qualified" for row in statuses))
         for row in statuses:
             if row["status"] != "missing":
                 self.assertEqual(self.identity, row["identity"])
+
+    def test_type_simple_suite_requires_activation_and_cleanup_assertions(self):
+        result = {**copy.deepcopy(self.fixture.result), **self.identity,
+                  "architecture": "amd64", "selectedScenario": "activation-type-simple",
+                  "selectedLanguages": ["python"]}
+        errors = qualify.suite_errors(result, "activation-simple", "amd64", self.root, self.identity)
+        self.assertTrue(any("Type=simple activation" in error for error in errors))
+        self.assertTrue(any("Type=simple cleanup" in error for error in errors))
 
     def test_tutorial_execution_failure_leaves_failed_public_receipt(self):
         output = self.root / "acceptance-export"

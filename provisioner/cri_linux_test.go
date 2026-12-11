@@ -53,20 +53,28 @@ func (f *fakeCRIRuntime) Status(ctx context.Context, request *runtimeapi.StatusR
 
 func startFakeCRI(t *testing.T, root string) *fakeCRIRuntime {
 	t.Helper()
+	fake, server, err := newFakeCRIServer(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.Stop)
+	return fake
+}
+
+func newFakeCRIServer(root string) (*fakeCRIRuntime, *grpc.Server, error) {
 	dir := filepath.Join(root, "run/containerd")
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
+		return nil, nil, err
 	}
 	listener, err := net.Listen("unix", filepath.Join(dir, "containerd.sock"))
 	if err != nil {
-		t.Fatal(err)
+		return nil, nil, err
 	}
 	server := grpc.NewServer()
 	fake := &fakeCRIRuntime{info: map[string]string{"config": validCRIConfig}, failAt: make(map[int]bool), stop: server.Stop}
 	runtimeapi.RegisterRuntimeServiceServer(server, fake)
 	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(server.Stop)
-	return fake
+	return fake, server, nil
 }
 
 func shortCRIRoot(t *testing.T) string {
@@ -110,6 +118,36 @@ func TestHostCRIStatusUsesUnixSocketAndHonorsFailures(t *testing.T) {
 	defer cancelFailFast()
 	if _, err := hostCRIStatus(failFast, missing, false, false); status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "containerd.sock") {
 		t.Fatalf("missing socket not reported: %v", err)
+	}
+}
+
+func TestHostCRIStatusWaitsForLateSocketAcrossReconnects(t *testing.T) {
+	root := shortCRIRoot(t)
+	socket := filepath.Join(root, "run/containerd/containerd.sock")
+	type startup struct {
+		fake   *fakeCRIRuntime
+		server *grpc.Server
+		err    error
+	}
+	started := make(chan startup, 1)
+	go func() {
+		time.Sleep(1300 * time.Millisecond)
+		fake, server, err := newFakeCRIServer(root)
+		started <- startup{fake: fake, server: server, err: err}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	response, err := hostCRIStatus(ctx, root, false, true)
+	server := <-started
+	if server.err != nil {
+		t.Fatal(server.err)
+	}
+	t.Cleanup(server.server.Stop)
+	if err != nil || response == nil {
+		t.Fatalf("CRI did not connect after delayed socket startup: %v", err)
+	}
+	if _, err := os.Stat(socket); err != nil {
+		t.Fatalf("delayed test socket was not created: %v", err)
 	}
 }
 

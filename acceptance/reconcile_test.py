@@ -83,6 +83,13 @@ class BoundReceiptTests(unittest.TestCase):
                     if item["suite"] == "core":
                         result.update(scope="real-node-execution-and-remote-delivery",
                                       kubeletPullVerified=True, tlsTransportVerified=True)
+                    if item["suite"] == "activation-simple":
+                        result["assertions"] = [
+                            {"name": "Type=simple activation waits for CRI and releases the startup fence",
+                             "outcome": "passed", "requirements": ["RUN-10"]},
+                            {"name": "Type=simple cleanup waits for CRI after restoring containerd",
+                             "outcome": "passed", "requirements": ["OWN-02"]},
+                        ]
                 receipts[item["result"]] = result
         for relative, result in receipts.items():
             (self.fixture.root / relative).write_text(json.dumps(result))

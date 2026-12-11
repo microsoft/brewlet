@@ -28,6 +28,7 @@ SUITES = {
     "uninstall": ("pinned_uninstall.py", "pinned-uninstall", NATIVE),
     "retirement": ("retirement.py", "retirement", NATIVE),
     "activation": ("activation.py", "activation", NATIVE),
+    "activation-simple": ("activation.py", "activation-type-simple", NATIVE),
 }
 COMPLETE = tuple(SUITES)
 DEBUG_SUITES = {"control": ("harness.py", "control", NATIVE)}
@@ -72,6 +73,15 @@ def suite_errors(result, suite, architecture, root=ROOT, expected=None):
                             or result.get("kubeletPullVerified") is not True
                             or result.get("tlsTransportVerified") is not True):
         errors.append("complete core suite requires actual authenticated TLS kubelet pulls")
+    if suite == "activation-simple":
+        assertions = result.get("assertions")
+        passed = {row["name"] for row in assertions
+                  if isinstance(row, dict) and row.get("outcome") == "passed"
+                  and isinstance(row.get("name"), str)} if isinstance(assertions, list) else set()
+        for name in ("Type=simple activation waits for CRI and releases the startup fence",
+                     "Type=simple cleanup waits for CRI after restoring containerd"):
+            if name not in passed:
+                errors.append("missing Type=simple assertion: " + name)
     return errors
 
 
@@ -138,6 +148,8 @@ def run(scenario, architecture, output):
                            "--work", str(work)]
                 if suite == "control":
                     command += ["--scenario", "control"]
+                if suite == "activation-simple":
+                    command.append("--type-simple")
                 try:
                     subprocess.run(command, cwd=ROOT, check=True)
                 finally:

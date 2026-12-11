@@ -445,7 +445,8 @@ def exercise(h, original, *, type_simple=False):
     if type_simple:
         activation_starts = wait_delayed_restart(h, before, "Type=simple activation becomes Ready", activated)
         h.record("Type=simple activation waits for CRI and releases the startup fence",
-                 {"containerdInvocationID": activation_starts[-1], "containerdRestarts": 1}, ["RUN-10"])
+                 {"containerdInvocationID": activation_starts[-1],
+                  "containerdRestarts": len(activation_starts) - len(before)}, ["RUN-10"])
     else:
         h.wait("normal validated activation repairs cold-start prerequisite", activated)
     dumped = tomllib.loads(h.node_exec("containerd", "config", "dump").stdout)
@@ -483,7 +484,8 @@ def exercise(h, original, *, type_simple=False):
     h.node_exec("crictl", "info")
     if type_simple:
         h.record("Type=simple cleanup waits for CRI after restoring containerd",
-                 {"containerdInvocationID": cleanup_starts[-1], "containerdRestarts": 1}, ["OWN-02"])
+                 {"containerdInvocationID": cleanup_starts[-1],
+                  "containerdRestarts": len(cleanup_starts) - len(activation_starts)}, ["OWN-02"])
     h.result["productionCleanupVerified"] = True
     h.record("actual production cleanup restores exact original containerd bytes and live service",
              {"restoredConfigSHA256": digest, "nodeUID": h.node_uid}, ["RUN-10", "OWN-02"])

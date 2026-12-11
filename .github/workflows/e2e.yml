@@ -21,7 +21,7 @@ on:
         type: string
         required: true
       scenario:
-        description: All nine suites (complete), PR baseline, or focused control checks
+        description: All ten suites (complete), PR baseline, or focused control checks
         type: choice
         required: true
         default: complete

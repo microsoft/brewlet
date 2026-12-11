@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestOwnedShimUpgradePreservesOriginalCleanupObligationUnit(t *testing.T) {
@@ -91,5 +93,76 @@ func TestFailedOwnedShimUpgradeRollsBackPreviousCommittedBinaryUnit(t *testing.T
 	record, err := a.load()
 	if err != nil || record.Phase != "Committed" || record.DesiredBinary != oldHash {
 		t.Fatal("previous transaction not recovered", record, err)
+	}
+}
+
+func TestFailedOwnedShimUpgradeWaitsForCRIOnRollbackUnit(t *testing.T) {
+	a, _, fake := activationWithCRI(t)
+	fence := func(context.Context) error { return nil }
+	if err := a.Ensure(context.Background(), "validated", fence); err != nil {
+		t.Fatal(err)
+	}
+	oldHash, err := fileHash(a.binary())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a.SourceBinary, []byte("failed upgraded shim"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := make(chan struct{}, 1)
+	a.runHost = func(_ context.Context, args ...string) error {
+		if strings.Join(args, " ") == "systemctl restart containerd" {
+			fake.stop()
+			restarted <- struct{}{}
+		}
+		return nil
+	}
+	a.validateBaseline = func(ctx context.Context, waitForReady bool) error {
+		if err := (HostBaseline{HostRoot: a.HostRoot}).validate(ctx, waitForReady); err != nil {
+			return err
+		}
+		hash, err := fileHash(a.binary())
+		if err != nil {
+			return err
+		}
+		if hash != oldHash {
+			if waitForReady {
+				t.Error("failed upgrade validation unexpectedly waited for CRI")
+			}
+			return errors.New("injected upgraded shim validation failure")
+		}
+		if !waitForReady {
+			t.Error("rollback validation did not wait for CRI after restart")
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- a.Ensure(ctx, "validated", fence) }()
+	select {
+	case <-restarted:
+	case err := <-done:
+		t.Fatalf("upgrade rollback did not restart containerd: %v", err)
+	case <-ctx.Done():
+		t.Fatal("upgrade rollback did not reach its containerd restart")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("upgrade rollback did not wait for the late CRI socket: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	_, server, err := newFakeCRIServer(a.HostRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.Stop)
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "activation rolled back") {
+		t.Fatalf("expected upgrade rollback after validation failure, got %v", err)
+	}
+	record, err := a.load()
+	if err != nil || record.Phase != "Committed" || record.DesiredBinary != oldHash {
+		t.Fatalf("rollback did not restore the previous committed shim: %+v, %v", record, err)
 	}
 }
