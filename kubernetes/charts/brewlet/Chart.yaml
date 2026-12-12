@@ -3,5 +3,5 @@ name: brewlet
 description: Brewlet golden image runtime inventory and admission for OCI workloads
 type: application
 kubeVersion: ">=1.30.0-0"
-version: 0.14.1
-appVersion: 0.14.1
+version: 0.14.2
+appVersion: 0.14.2
