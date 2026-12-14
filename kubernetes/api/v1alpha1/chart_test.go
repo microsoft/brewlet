@@ -162,6 +162,7 @@ func TestChartValuesSchemaValidation(t *testing.T) {
 		return exec.Command("helm", append(base, args...)...).CombinedOutput()
 	}
 	valid := []string{
+		"--set", "global.parent.region=west",
 		"--set-string", "operator.rotationRestarts.nodeProgressDeadline=+1h30m",
 		"--set-string", "provisioner.gc.sweepInterval=1µs",
 		"--set", "provisioner.profiles[0].name=sample",
@@ -178,6 +179,7 @@ func TestChartValuesSchemaValidation(t *testing.T) {
 		args []string
 	}{
 		{"unknown-root-key", []string{"--set", "typo=true"}},
+		{"non-object-global", []string{"--set", "global=true"}},
 		{"unknown-nested-key", []string{"--set", "operator.rotationRestart.enabled=true"}},
 		{"wrong-type", []string{"--set", "metrics.enabled=1"}},
 		{"unsupported-enum", []string{"--set", "admission.nodeProfileFailurePolicy=Sometimes"}},
