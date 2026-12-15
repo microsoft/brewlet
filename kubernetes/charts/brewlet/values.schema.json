@@ -4,6 +4,10 @@
   "additionalProperties": false,
   "required": ["runtimeClass"],
   "properties": {
+    "global": {
+      "type": "object",
+      "description": "Helm passes global values to subcharts. Brewlet does not read them."
+    },
     "operator": {
       "type": "object",
       "additionalProperties": false,
