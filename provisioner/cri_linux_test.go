@@ -23,32 +23,46 @@ const validCRIConfig = `{"containerd":{"runtimes":{"brewlet":{"runtimeType":"io.
 
 type fakeCRIRuntime struct {
 	runtimeapi.UnimplementedRuntimeServiceServer
-	mu       sync.Mutex
-	requests []bool
-	info     map[string]string
-	failAt   map[int]bool
-	block    bool
-	stop     func()
+	mu              sync.Mutex
+	requests        []bool
+	info            map[string]string
+	failAt          map[int]codes.Code
+	notReadyThrough int
+	block           bool
+	blockAt         int
+	blocked         chan struct{}
+	stop            func()
 }
 
 func (f *fakeCRIRuntime) Status(ctx context.Context, request *runtimeapi.StatusRequest) (*runtimeapi.StatusResponse, error) {
 	f.mu.Lock()
 	f.requests = append(f.requests, request.Verbose)
 	fail := f.failAt[len(f.requests)]
-	block := f.block
+	ready := len(f.requests) > f.notReadyThrough
+	block := f.block || len(f.requests) == f.blockAt
+	blocked := f.blocked
 	info := f.info
 	f.mu.Unlock()
 	if block {
+		if blocked != nil {
+			close(blocked)
+		}
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	if fail {
-		return nil, status.Error(codes.Unavailable, "injected CRI failure")
+	if fail != codes.OK {
+		return nil, status.Error(fail, "injected CRI failure")
 	}
 	if !request.Verbose {
 		info = nil
 	}
-	return &runtimeapi.StatusResponse{Info: info}, nil
+	return &runtimeapi.StatusResponse{
+		Info: info,
+		Status: &runtimeapi.RuntimeStatus{Conditions: []*runtimeapi.RuntimeCondition{
+			{Type: runtimeapi.NetworkReady, Status: false},
+			{Type: runtimeapi.RuntimeReady, Status: ready},
+		}},
+	}, nil
 }
 
 func startFakeCRI(t *testing.T, root string) *fakeCRIRuntime {
@@ -71,7 +85,7 @@ func newFakeCRIServer(root string) (*fakeCRIRuntime, *grpc.Server, error) {
 		return nil, nil, err
 	}
 	server := grpc.NewServer()
-	fake := &fakeCRIRuntime{info: map[string]string{"config": validCRIConfig}, failAt: make(map[int]bool), stop: server.Stop}
+	fake := &fakeCRIRuntime{info: map[string]string{"config": validCRIConfig}, failAt: make(map[int]codes.Code), stop: server.Stop}
 	runtimeapi.RegisterRuntimeServiceServer(server, fake)
 	go func() { _ = server.Serve(listener) }()
 	return fake, server, nil
@@ -95,9 +109,9 @@ func TestHostCRIStatusUsesUnixSocketAndHonorsFailures(t *testing.T) {
 		t.Fatalf("verbose CRI status: %v, %v", response, err)
 	}
 	fake.mu.Lock()
-	fake.failAt[2] = true
+	fake.failAt[2] = codes.Unavailable
 	fake.mu.Unlock()
-	if _, err := hostCRIStatus(context.Background(), root, false, true); status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "injected CRI failure") {
+	if _, err := hostCRIStatus(context.Background(), root, false, false); status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "injected CRI failure") {
 		t.Fatalf("CRI RPC failure not surfaced: %v", err)
 	}
 	fake.mu.Lock()
@@ -118,6 +132,94 @@ func TestHostCRIStatusUsesUnixSocketAndHonorsFailures(t *testing.T) {
 	defer cancelFailFast()
 	if _, err := hostCRIStatus(failFast, missing, false, false); status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "containerd.sock") {
 		t.Fatalf("missing socket not reported: %v", err)
+	}
+}
+
+func TestHostCRIStatusWaitsForPluginAfterRestart(t *testing.T) {
+	root := shortCRIRoot(t)
+	fake := startFakeCRI(t, root)
+	fake.mu.Lock()
+	fake.failAt[1] = codes.Unavailable
+	fake.failAt[2] = codes.Unavailable
+	fake.notReadyThrough = 3
+	fake.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	response, err := hostCRIStatus(ctx, root, true, true)
+	if err != nil || response.Info["config"] != validCRIConfig {
+		t.Fatalf("verbose status after plugin startup: %v, %v", response, err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.requests) != 4 {
+		t.Fatalf("expected two unavailable replies, one unready and one ready, got %v", fake.requests)
+	}
+}
+
+func TestHostCRIStatusBoundsPluginWait(t *testing.T) {
+	root := shortCRIRoot(t)
+	fake := startFakeCRI(t, root)
+	fake.mu.Lock()
+	fake.notReadyThrough = 100
+	fake.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	_, err := hostCRIStatus(ctx, root, false, true)
+	if status.Code(err) != codes.DeadlineExceeded || !strings.Contains(err.Error(), "after containerd restart") {
+		t.Fatalf("expected a bounded post-restart CRI error: %v", err)
+	}
+}
+
+func TestHostCRIStatusPreservesLastStatusWhenRPCIsInterrupted(t *testing.T) {
+	for _, initial := range []string{"unavailable", "unready"} {
+		for _, terminal := range []string{"deadline", "canceled"} {
+			t.Run(initial+"/"+terminal, func(t *testing.T) {
+				root := shortCRIRoot(t)
+				fake := startFakeCRI(t, root)
+				blocked := make(chan struct{})
+				fake.mu.Lock()
+				fake.blockAt = 2
+				fake.blocked = blocked
+				wantStatus := "injected CRI failure"
+				if initial == "unavailable" {
+					fake.failAt[1] = codes.Unavailable
+				} else {
+					fake.notReadyThrough = 1
+					wantStatus = "RuntimeReady=false"
+				}
+				fake.mu.Unlock()
+
+				timeout := 2 * time.Second
+				if terminal == "deadline" {
+					timeout = time.Second
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				defer cancel()
+				done := make(chan error, 1)
+				go func() {
+					_, err := hostCRIStatus(ctx, root, false, true)
+					done <- err
+				}()
+				select {
+				case <-blocked:
+				case err := <-done:
+					t.Fatalf("CRI returned before the second RPC blocked: %v", err)
+				case <-ctx.Done():
+					t.Fatal("second CRI RPC did not start")
+				}
+				wantCode := codes.DeadlineExceeded
+				if terminal == "canceled" {
+					wantCode = codes.Canceled
+					cancel()
+				}
+				err := <-done
+				if status.Code(err) != wantCode || !strings.Contains(err.Error(), "last status:") || !strings.Contains(err.Error(), wantStatus) {
+					t.Fatalf("expected %v with last status %q, got %v", wantCode, wantStatus, err)
+				}
+			})
+		}
 	}
 }
 
@@ -250,7 +352,7 @@ func TestActivationCRIFailuresPreserveTransaction(t *testing.T) {
 	t.Run("preflight", func(t *testing.T) {
 		a, original, fake := activationWithCRI(t)
 		fake.mu.Lock()
-		fake.failAt[1] = true
+		fake.failAt[1] = codes.Unavailable
 		fake.mu.Unlock()
 		err := a.Ensure(context.Background(), "validated", func(context.Context) error { return nil })
 		if err == nil || !strings.Contains(err.Error(), "injected CRI failure") {
@@ -286,7 +388,7 @@ func TestActivationCRIFailuresPreserveTransaction(t *testing.T) {
 			t.Fatal(err)
 		}
 		fake.mu.Lock()
-		fake.failAt[3] = true
+		fake.failAt[3] = codes.PermissionDenied
 		fake.mu.Unlock()
 		if err := a.Restore(ctx, fence); err == nil || !strings.Contains(err.Error(), "injected CRI failure") {
 			t.Fatalf("restore ignored failed CRI check: %v", err)
