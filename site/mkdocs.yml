@@ -51,6 +51,7 @@ nav:
   - Understand:
       - Overview: index.md
       - Concepts and architecture: concepts.md
+      - Why not just an Operator and CRDs?: operator-and-crds.md
       - When to use Brewlet: choosing-brewlet.md
       - Native image-volume experiment: image-volumes.md
       - Compatibility policy: compatibility-policy.md

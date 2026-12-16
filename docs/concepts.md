@@ -82,3 +82,5 @@ This is runc isolation, not a separate hostile-tenant sandbox.
 
 [Try a complete local deployment](local-kubernetes.md) or
 [decide whether Brewlet fits](choosing-brewlet.md).
+For the control-plane/runtime boundary, see
+[why an Operator and CRDs are not enough on their own](operator-and-crds.md).
