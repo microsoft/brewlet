@@ -40,6 +40,7 @@ func hostCRIStatus(ctx context.Context, hostRoot string, verbose, waitForReady b
 	defer conn.Close()
 	client := runtimeapi.NewRuntimeServiceClient(conn)
 	request := &runtimeapi.StatusRequest{Verbose: verbose}
+	var lastStatus error
 	for {
 		response, err := client.Status(callCtx, request, grpc.WaitForReady(waitForReady))
 		if waitForReady && err == nil {
@@ -54,11 +55,16 @@ func hostCRIStatus(ctx context.Context, hostRoot string, verbose, waitForReady b
 		// WaitForReady covers the connection, but containerd can serve RPCs
 		// before its CRI plugin has finished initializing.
 		if status.Code(err) != codes.Unavailable {
+			if callCtx.Err() != nil && lastStatus != nil &&
+				(status.Code(err) == codes.Canceled || status.Code(err) == codes.DeadlineExceeded) {
+				return nil, fmt.Errorf("host CRI status at %s after containerd restart: %w (last status: %v)", socket, err, lastStatus)
+			}
 			return nil, fmt.Errorf("host CRI status at %s after containerd restart: %w", socket, err)
 		}
+		lastStatus = err
 		select {
 		case <-callCtx.Done():
-			return nil, fmt.Errorf("host CRI status at %s after containerd restart: %w (last status: %v)", socket, status.FromContextError(callCtx.Err()).Err(), err)
+			return nil, fmt.Errorf("host CRI status at %s after containerd restart: %w (last status: %v)", socket, status.FromContextError(callCtx.Err()).Err(), lastStatus)
 		case <-time.After(250 * time.Millisecond):
 		}
 	}

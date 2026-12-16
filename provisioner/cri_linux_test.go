@@ -29,6 +29,8 @@ type fakeCRIRuntime struct {
 	failAt          map[int]codes.Code
 	notReadyThrough int
 	block           bool
+	blockAt         int
+	blocked         chan struct{}
 	stop            func()
 }
 
@@ -37,10 +39,14 @@ func (f *fakeCRIRuntime) Status(ctx context.Context, request *runtimeapi.StatusR
 	f.requests = append(f.requests, request.Verbose)
 	fail := f.failAt[len(f.requests)]
 	ready := len(f.requests) > f.notReadyThrough
-	block := f.block
+	block := f.block || len(f.requests) == f.blockAt
+	blocked := f.blocked
 	info := f.info
 	f.mu.Unlock()
 	if block {
+		if blocked != nil {
+			close(blocked)
+		}
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -163,6 +169,57 @@ func TestHostCRIStatusBoundsPluginWait(t *testing.T) {
 	_, err := hostCRIStatus(ctx, root, false, true)
 	if status.Code(err) != codes.DeadlineExceeded || !strings.Contains(err.Error(), "after containerd restart") {
 		t.Fatalf("expected a bounded post-restart CRI error: %v", err)
+	}
+}
+
+func TestHostCRIStatusPreservesLastStatusWhenRPCIsInterrupted(t *testing.T) {
+	for _, initial := range []string{"unavailable", "unready"} {
+		for _, terminal := range []string{"deadline", "canceled"} {
+			t.Run(initial+"/"+terminal, func(t *testing.T) {
+				root := shortCRIRoot(t)
+				fake := startFakeCRI(t, root)
+				blocked := make(chan struct{})
+				fake.mu.Lock()
+				fake.blockAt = 2
+				fake.blocked = blocked
+				wantStatus := "injected CRI failure"
+				if initial == "unavailable" {
+					fake.failAt[1] = codes.Unavailable
+				} else {
+					fake.notReadyThrough = 1
+					wantStatus = "RuntimeReady=false"
+				}
+				fake.mu.Unlock()
+
+				timeout := 2 * time.Second
+				if terminal == "deadline" {
+					timeout = time.Second
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				defer cancel()
+				done := make(chan error, 1)
+				go func() {
+					_, err := hostCRIStatus(ctx, root, false, true)
+					done <- err
+				}()
+				select {
+				case <-blocked:
+				case err := <-done:
+					t.Fatalf("CRI returned before the second RPC blocked: %v", err)
+				case <-ctx.Done():
+					t.Fatal("second CRI RPC did not start")
+				}
+				wantCode := codes.DeadlineExceeded
+				if terminal == "canceled" {
+					wantCode = codes.Canceled
+					cancel()
+				}
+				err := <-done
+				if status.Code(err) != wantCode || !strings.Contains(err.Error(), "last status:") || !strings.Contains(err.Error(), wantStatus) {
+					t.Fatalf("expected %v with last status %q, got %v", wantCode, wantStatus, err)
+				}
+			})
+		}
 	}
 }
 
