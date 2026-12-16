@@ -70,6 +70,14 @@ class InfrastructureWorkflowTests(unittest.TestCase):
             for manifest in expected[ecosystem].values():
                 self.assertTrue((ROOT / manifest).exists(), manifest)
 
+    def test_dependabot_groups_maven_minor_and_patch_updates(self):
+        text = (ROOT / ".github/dependabot.yml").read_text()
+        maven = text.split("  - package-ecosystem: maven\n", 1)[1].split(
+            "\n  - package-ecosystem:", 1)[0]
+        self.assertIn('    groups:\n      maven-dependencies:\n'
+                      '        patterns: ["*"]\n'
+                      '        update-types: [minor, patch]\n', maven)
+
     def test_pages_deploys_only_a_successful_checked_main_build(self):
         text = (WORKFLOWS / "site-deploy.yml").read_text()
         preview = (WORKFLOWS / "site-pages.yml").read_text()
