@@ -286,6 +286,37 @@ class PublicationTests(unittest.TestCase):
             p.publish_images(Path("synthetic"), document)
         transfer.assert_not_called()
 
+    def test_image_copy_preserves_qualified_digest(self):
+        digest = "sha256:" + "a" * 64
+        chart_digest = "sha256:" + "b" * 64
+        config = {"version": "1.2.3", "images": {"node": "ghcr.io/example/node"},
+                  "chart": "ghcr.io/example/charts/brewlet"}
+        document = {"images": {"node": {"digest": digest}}}
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            chart = output / "brewlet-1.2.3.tgz"
+            chart.write_bytes(b"chart")
+            (output / "candidate.json").write_bytes(b"candidate")
+
+            def command(args):
+                if args[:2] == ["helm", "pull"]:
+                    (Path(args[-1]) / chart.name).write_bytes(chart.read_bytes())
+                return ""
+
+            with patch.dict(os.environ, {"GITHUB_ACTOR": "fixture", "GH_TOKEN": "synthetic-not-a-credential",
+                                        "GITHUB_OUTPUT": str(output / "outputs")}), \
+                    patch.object(p, "policy", return_value=config), \
+                    patch.object(p.subprocess, "run"), \
+                    patch.object(p, "registry_digest", side_effect=[None, digest, None, chart_digest]), \
+                    patch.object(p, "run", side_effect=command) as transfer:
+                p.publish_images(output, document)
+
+            transfer.assert_any_call(["oras", "cp", "--from-oci-layout",
+                                      str(output / "image-node") + "@" + digest,
+                                      "ghcr.io/example/node:1.2.3"])
+            self.assertEqual(document["images"], json.loads((output / "published.json").read_text())["images"])
+            self.assertIn("node_digest=" + digest, (output / "outputs").read_text())
+
     def test_tool_integrity_failure_does_not_install_or_execute(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(tools.platform, "system", return_value="Linux"), \
                 patch.object(tools.platform, "machine", return_value="x86_64"), \
