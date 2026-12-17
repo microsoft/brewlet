@@ -223,6 +223,26 @@ func TestHostCRIStatusPreservesLastStatusWhenRPCIsInterrupted(t *testing.T) {
 	}
 }
 
+func TestHostCRIStatusPreservesLastStatusWhenRPCStopsBeforeContext(t *testing.T) {
+	for _, code := range []codes.Code{codes.DeadlineExceeded, codes.Canceled} {
+		t.Run(code.String(), func(t *testing.T) {
+			root := shortCRIRoot(t)
+			fake := startFakeCRI(t, root)
+			fake.mu.Lock()
+			fake.notReadyThrough = 1
+			fake.failAt[2] = code
+			fake.mu.Unlock()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_, err := hostCRIStatus(ctx, root, false, true)
+			if ctx.Err() != nil || status.Code(err) != code || !strings.Contains(err.Error(), "last status:") || !strings.Contains(err.Error(), "RuntimeReady=false") {
+				t.Fatalf("expected %v with last status while context is active, got %v (context: %v)", code, err, ctx.Err())
+			}
+		})
+	}
+}
+
 func TestHostCRIStatusWaitsForLateSocketAcrossReconnects(t *testing.T) {
 	root := shortCRIRoot(t)
 	socket := filepath.Join(root, "run/containerd/containerd.sock")
