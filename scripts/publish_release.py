@@ -119,7 +119,7 @@ def publish_images(output, document):
         existing = registry_digest(repository, config["version"])
         require(existing is None or existing == expected, "refusing to overwrite different published image")
         if existing is None:
-            run(["oras", "cp", "--recursive", "--from-oci-layout",
+            run(["oras", "cp", "--from-oci-layout",
                  str(output / ("image-" + component)) + "@" + expected,
                  repository + ":" + config["version"]])
         require(registry_digest(repository, config["version"]) == expected, "pushed image identity mismatch")
