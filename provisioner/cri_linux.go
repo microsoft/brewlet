@@ -55,7 +55,7 @@ func hostCRIStatus(ctx context.Context, hostRoot string, verbose, waitForReady b
 		// WaitForReady covers the connection, but containerd can serve RPCs
 		// before its CRI plugin has finished initializing.
 		if status.Code(err) != codes.Unavailable {
-			if callCtx.Err() != nil && lastStatus != nil &&
+			if lastStatus != nil &&
 				(status.Code(err) == codes.Canceled || status.Code(err) == codes.DeadlineExceeded) {
 				return nil, fmt.Errorf("host CRI status at %s after containerd restart: %w (last status: %v)", socket, err, lastStatus)
 			}
