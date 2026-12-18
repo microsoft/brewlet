@@ -24,7 +24,7 @@ runs:
       run: |
         npm ci --ignore-scripts --prefix site/notices
         make site-notices-check
-    - name: Resolve the latest published release for /docs/
+    - name: Resolve published releases and the latest release for /docs/
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github_token }}
@@ -34,6 +34,9 @@ runs:
         tag="$(gh api "repos/$REPOSITORY/releases/latest" --jq .tag_name)"
         [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
         echo "BREWLET_DOCS_RELEASE=$tag" >> "$GITHUB_ENV"
+        gh api --paginate "repos/$REPOSITORY/releases?per_page=100" \
+          --jq '.[] | select(.draft == false) | .tag_name' > "$RUNNER_TEMP/release-tags"
+        echo "BREWLET_RELEASE_TAGS=$RUNNER_TEMP/release-tags" >> "$GITHUB_ENV"
         echo "Documentation: /docs/ from $tag, /docs/main/ from $SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
     - name: Check contracts, strictly build docs and assemble static preview
       shell: bash

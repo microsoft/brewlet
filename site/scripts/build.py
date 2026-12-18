@@ -14,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 
+from markdown import markdown
 from social_card import render as render_social_card
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -84,6 +85,39 @@ def release_ref(explicit=None):
     except subprocess.CalledProcessError:
         raise SystemExit(f"Release tag {ref} is not available locally: fetch tags first.") from None
     return ref
+
+
+def published_tags():
+    if source := os.environ.get("BREWLET_RELEASE_TAGS"):
+        return Path(source).read_text().splitlines()
+    # Offline previews: include historical releases even in a shallow checkout.
+    historical = """
+        v0.3.0 v0.3.1 v0.4.0 v0.5.0 v0.5.1 v0.6.0 v0.6.1 v0.6.2 v0.7.0 v0.7.1
+        v0.8.0 v0.8.1 v0.9.0 v0.9.1 v0.9.2 v0.10.0 v0.11.0 v0.11.1 v0.12.0
+        v0.13.0 v0.13.1 v0.14.0 v0.14.1 v0.14.2 v0.14.6
+    """.split()
+    newer = git("tag", "--list", "v*", "--sort=-v:refname").split()
+    return [tag for tag in newer if STABLE_TAG.fullmatch(tag)
+            and tuple(map(int, tag[1:].split("."))) > (0, 14, 6)] + historical[::-1]
+
+
+def release_notes(tags):
+    entries = []
+    for tag in tags:
+        if not RELEASE_TAG.fullmatch(tag):
+            continue
+        source = ROOT / "release-notes" / f"{tag[1:]}.md"
+        notes = ""
+        if source.is_file():
+            text = re.sub(r"^> \[!(\w+)\]$", lambda m: f"> **{m[1].title()}:**",
+                          source.read_text(), flags=re.MULTILINE)
+            notes = markdown(text, extensions=["sane_lists", "fenced_code", "tables"])
+        url = f"https://github.com/microsoft/brewlet/releases/tag/{tag}"
+        entries.append(f'<article id="{tag}"><h2>{tag}</h2>{notes}'
+                       f'<a href="{url}">View {tag} on GitHub ↗</a></article>')
+    if not entries:
+        raise ValueError("No published Brewlet releases found")
+    return (SITE / "release-notes.html").read_text().replace("<!-- releases -->", "\n".join(entries))
 
 
 def mkdocs(source, destination, **env):
@@ -183,6 +217,8 @@ def main():
     shutil.copytree(SITE / "assets", OUTPUT / "assets", dirs_exist_ok=True)
     render_social_card(OUTPUT / "assets/images/social-card.png")
     shutil.copy2(SITE / "index.html", OUTPUT / "index.html")
+    (OUTPUT / "release-notes").mkdir(exist_ok=True)
+    (OUTPUT / "release-notes/index.html").write_text(release_notes(published_tags()))
     shutil.copy2(SITE / "install.sh", OUTPUT / "install.sh")
     shutil.copy2(ROOT / "LICENSE.txt", OUTPUT / "LICENSE.txt")
     (OUTPUT / "NOTICE.txt").write_text(notices())
