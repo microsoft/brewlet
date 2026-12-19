@@ -42,6 +42,14 @@ fenced runtime provisioning and the shim's local validation/lease/composition.
 the mobile SVG rearranges the same flow for narrow screens. Both SVGs have
 accessible descriptions and use the site's light color scheme.
 
+## Release notes
+
+The standalone `/release-notes/` page links each published version to GitHub
+and renders `release-notes/X.Y.Z.md` when available. The Pages build supplies
+`BREWLET_RELEASE_TAGS`, the path to a file of published GitHub tags (one per
+line, newest first). Offline previews use the historical release list and
+newer local stable tags, which may include unpublished builds.
+
 ## Documentation versions
 
 `/docs/` serves the documentation of the latest release, built from its tag,

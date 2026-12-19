@@ -18,6 +18,11 @@ p { max-width: 72ch; }
 code, pre { font-family: Consolas, "Courier New", Courier, monospace; }
 p code, li code, dd code { font-size: .9em; background: var(--cp-accent-soft); border-radius: .25rem; padding: .1em .3em; overflow-wrap: anywhere; }
 .container { width: min(1160px, calc(100% - 3rem)); margin-inline: auto; }
+.release-notes { max-width: 76ch; padding-block: 3rem; overflow-wrap: anywhere; }
+.release-notes article { border-top: 1px solid var(--cp-border); padding-block: 2rem; }
+.release-notes h2 { font-size: 1.75rem; margin-bottom: 1rem; }
+.release-notes blockquote { margin: 1rem 0; padding: 1rem; background: var(--cp-accent-soft); border-left: .25rem solid var(--cp-accent); }
+.release-notes blockquote p:last-child { margin-bottom: 0; }
 .skip-link { position: absolute; z-index: 20; top: -6rem; left: 1rem; background: var(--cp-text); color: var(--cp-bg); padding: .75rem 1rem; }
 .skip-link:focus { top: .5rem; }
 .site-header { position: sticky; top: 0; z-index: 10; background: var(--cp-bg-elevated); border-bottom: 1px solid var(--cp-border); }

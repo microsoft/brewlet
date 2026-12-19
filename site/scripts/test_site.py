@@ -179,6 +179,29 @@ class SiteTests(unittest.TestCase):
             self.assertNotIn("brewlet-version", (docs / "404.html").read_text())
             self.assertNotIn("brewlet-version", (docs / "main/print.html").read_text())
 
+    def test_release_notes_follow_published_tags_with_or_without_curated_notes(self):
+        import tempfile
+        build = load("build")
+        check = load("check")
+        home = check.Page((ROOT / "site/index.html").read_text())
+        self.assertIn(("a", "release-notes/"), home.links)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            tags = root / "tags"
+            tags.write_text("v1.2.0\nv1.0.0\n")
+            notes = root / "release-notes"
+            notes.mkdir()
+            (notes / "1.2.0.md").write_text("Fixed **startup**.")
+            (notes / "1.1.0.md").write_text("Unpublished")
+            with unittest.mock.patch.object(build, "ROOT", root), \
+                 unittest.mock.patch.dict("os.environ", BREWLET_RELEASE_TAGS=str(tags)):
+                page = build.release_notes(build.published_tags())
+        self.assertIn("Fixed <strong>startup</strong>.", page)
+        self.assertNotIn("Unpublished", page)
+        base = "https://github.com/microsoft/brewlet/releases/tag/"
+        self.assertEqual([url for _, url in check.Page(page).links if url.startswith(base)],
+                         [base + "v1.2.0", base + "v1.0.0"])
+
     def test_release_tag_must_be_a_release_version(self):
         build = load("build")
         for ref in ("main", "v1.2", "v1.2.3;rm"):
