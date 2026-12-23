@@ -1,5 +1,5 @@
-# Go 1.26, pinned multi-platform toolchain.
-FROM --platform=$BUILDPLATFORM golang:1.26@sha256:37cfcca63222ec499bec5e8ad7aad52dbf7529db36d5812b8eae2f0621aa92d6 AS build
+# Go 1.27, pinned multi-platform toolchain.
+FROM --platform=$BUILDPLATFORM golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src

@@ -6,7 +6,7 @@ import (
 	"os/exec"
 	"testing"
 
-	celtypes "github.com/google/cel-go/common/types"
+	celtypes "cel.dev/cel-go/common/types"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
