@@ -180,8 +180,9 @@ jobs:
           image="$(sed -n 's/^FROM --platform=\$BUILDPLATFORM \(golang:[^ ]*\) AS build$/\1/p' kubernetes/Dockerfile)"
           if test -n "$image" && test "$image" = "$(sed -n 's/^FROM --platform=\$BUILDPLATFORM \(golang:[^ ]*\) AS build$/\1/p' provisioner/Dockerfile)" &&
               printf 'FROM %s\nRUN --mount=type=cache,target=/root/.cache/go-build --mount=type=bind,target=/seed cp -a /seed/. /root/.cache/go-build/\n' "$image" |
-              docker build --quiet --iidfile "$RUNNER_TEMP/seed.iid" -f - "$cache"; then
-            docker image rm "$(cat "$RUNNER_TEMP/seed.iid")" > /dev/null || true
+              timeout --kill-after=10s 3m docker build --quiet --iidfile "$RUNNER_TEMP/seed.iid" -f - "$cache"; then
+            timeout --kill-after=10s 30s docker image rm "$(cat "$RUNNER_TEMP/seed.iid")" > /dev/null ||
+              echo "::warning::Could not remove the Go cache seed image"
           else
             echo "::warning::Image Go build cache was not seeded; image builds compile cold"
           fi
@@ -198,7 +199,7 @@ jobs:
           rm -rf "$cache"
           if ! test -n "$image" ||
               ! printf 'FROM %s AS cache\nRUN --mount=type=cache,target=/root/.cache/go-build mkdir /out && cp -a /root/.cache/go-build/. /out/\nFROM scratch\nCOPY --from=cache /out /\n' "$image" |
-              docker build --quiet --output "type=local,dest=$cache" -; then
+              timeout --kill-after=10s 3m docker build --progress=plain --output "type=local,dest=$cache" -; then
             rm -rf "$cache"
             echo "::warning::Image Go build cache was not extracted; it will not be saved"
           fi
