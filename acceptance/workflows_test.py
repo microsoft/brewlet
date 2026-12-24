@@ -336,6 +336,25 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(success, result.returncode == 0, (event, ref, head, scenario))
         self.assertLess(text.index('test "$SOURCE" = "$EXPECTED_SOURCE"'), text.index("- uses: actions/checkout"))
 
+    def test_pr_image_cache_timeout_warns_and_discards_partial_export(self):
+        text = (ROOT / ".github/workflows/e2e.yml").read_text()
+        program = block(text, "Extract BuildKit Go build cache mount")
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary) / "image-go-build"
+            cache.mkdir()
+            stubs = """
+                docker() { return 0; }
+                timeout() {
+                    mkdir "$RUNNER_TEMP/image-go-build"
+                    touch "$RUNNER_TEMP/image-go-build/partial"
+                    return 124
+                }
+            """
+            result = subprocess.run(["bash", "-eu", "-c", stubs + program], cwd=ROOT,
+                                    env={"RUNNER_TEMP": temporary}, check=True, capture_output=True, text=True)
+            self.assertIn("::warning::", result.stdout)
+            self.assertFalse(cache.exists())
+
     def test_standalone_e2e_resolves_full_weekly_and_manual_runs_without_widening_callers(self):
         text = (ROOT / ".github/workflows/e2e.yml").read_text()
         self.assertIn("  schedule:", triggers(text))

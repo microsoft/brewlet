@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 from acceptance.evidence import candidate_errors, read_json, working_identity
 from scripts.maven_notice import notices
 
-GO = "go1.26.0"
+GO = "go1.27.0"
 SYFT = "1.55.0"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
