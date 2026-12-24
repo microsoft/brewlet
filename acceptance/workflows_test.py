@@ -28,6 +28,43 @@ def triggers(text):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_dependabot_material_update_produces_an_applicable_notice_patch(self):
+        action = (ROOT / ".github/actions/site-build/action.yml").read_text()
+        step = action.split("Prepare Dependabot notice changes for review", 1)[1]
+        self.assertIn("steps.notices.outcome == 'failure' && github.event.pull_request.user.login == 'dependabot[bot]'", step)
+        self.assertIn("path: ${{ runner.temp }}/site-notices.patch", step)
+        program = block(action, "Prepare Dependabot notice changes for review")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ("Makefile", "site/scripts/generate-notice.py", "site/NOTICE.txt"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_bytes((ROOT / name).read_bytes())
+            (root / "site/requirements.txt").write_text("mkdocs-material==99.0.0\n")
+            inputs = root / "site/notices"
+            inputs.mkdir()
+            (inputs / "package.json").write_text('{"dependencies": {}}')
+            (inputs / "package-lock.json").write_text('{"packages": {"": {"dependencies": {}}}}')
+            dist = root / "mkdocs_material-99.0.0.dist-info"
+            dist.mkdir()
+            (dist / "METADATA").write_text("Name: mkdocs-material\nVersion: 99.0.0\n")
+            (dist / "LICENSE").write_text("Updated Material license\n")
+            (dist / "RECORD").write_text(f"{dist.name}/LICENSE,,\n")
+            env = dict(os.environ, RUNNER_TEMP=temporary, PYTHONPATH=temporary)
+
+            def run(*args, check=True):
+                return subprocess.run(args, cwd=root, env=env, check=check, capture_output=True)
+
+            run("git", "init")
+            run("git", "add", "site")
+            self.assertNotEqual(0, run("make", "site-notices-check", check=False).returncode)
+            run("bash", "-eu", "-c", program)
+            run("git", "restore", "site")
+            run("git", "apply", "site-notices.patch")
+            run("make", "site-notices-check")
+            notice = (root / "site/NOTICE.txt").read_text()
+            self.assertIn("Material for MkDocs 99.0.0", notice)
+            self.assertIn("Updated Material license", notice)
+
     def test_routine_and_qualification_share_fail_closed_native_contract_runner(self):
         checks = (ROOT / ".github/workflows/checks.yml").read_text()
         website = (ROOT / ".github/workflows/site-pages.yml").read_text()
