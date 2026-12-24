@@ -25,9 +25,9 @@ curl -fsSL --retry 3 -o "$4" "$1"
 echo "$3  $4" | "$2sum" -c -
 EOF
 
-ARG GO_VERSION=1.26.0
-ARG GO_SHA256_amd64=aac1b08a0fb0c4e0a7c1555beb7b59180b05dfc5a3d62e40e9de90cd42f88235
-ARG GO_SHA256_arm64=bd03b743eb6eb4193ea3c3fd3956546bf0e3ca5b7076c8226334afe6b75704cd
+ARG GO_VERSION=1.27.0
+ARG GO_SHA256_amd64=675c26c449cbb18fc24b74650de1eabbae6e16f64326fd85a283fb3b58280685
+ARG GO_SHA256_arm64=51798d2c42d0e1c6ed7fd9f48728b4193abac9e8aad6dbac2fe96a81f5909bda
 RUN sha="GO_SHA256_${TARGETARCH}" && \
     brewlet-fetch "https://go.dev/dl/go${GO_VERSION}.linux-${TARGETARCH}.tar.gz" sha256 "${!sha}" /tmp/go.tgz && \
     tar -C /usr/local -xzf /tmp/go.tgz && rm /tmp/go.tgz

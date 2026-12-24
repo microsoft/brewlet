@@ -200,6 +200,8 @@ class InfrastructureWorkflowTests(unittest.TestCase):
             return re.search(r"^ARG " + name + r"=(\S+)$", dockerfile, re.MULTILINE).group(1)
         go = re.search(r"^go (\S+)$", (ROOT / "go.mod").read_text(), re.MULTILINE).group(1)
         self.assertEqual(go, arg("GO_VERSION"))
+        release = (ROOT / "scripts/release.py").read_text()
+        self.assertIn('GO = "go' + go + '"', release)
         dotnet = json.loads((ROOT / "integration-tests/fixtures/dotnet/global.json").read_text())
         self.assertEqual(dotnet["sdk"]["version"], arg("DOTNET_SDK_VERSION"))
         rust = (ROOT / "examples/wasm/spin-component/rust-toolchain.toml").read_text()
