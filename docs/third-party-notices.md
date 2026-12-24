@@ -69,3 +69,11 @@ the dependency change.
 website notice without rewriting it. Both run in CI. When upgrading the
 documentation theme, also review its bundled browser dependencies and update
 `MATERIAL_VERSION` in `site/scripts/generate-notice.py`.
+
+If the notice check fails on a Dependabot theme upgrade, the website job
+attempts to generate a `site-notices-patch` artifact. Review the new theme's
+bundled dependencies against `site/notices/package.json` before applying the
+extracted patch with `git apply site-notices.patch` on the PR branch. Update
+the inventory and lockfile if needed, regenerate the notice, and commit the
+reviewed changes to the same PR. The check stays red until the PR includes
+the matching notice and inventory version.

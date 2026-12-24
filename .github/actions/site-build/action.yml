@@ -19,11 +19,31 @@ runs:
     - name: Install pinned documentation dependencies
       shell: bash
       run: python -m pip install -r site/requirements.txt
+    - name: Install browser notice inputs
+      shell: bash
+      run: npm ci --ignore-scripts --prefix site/notices
     - name: Verify browser dependency notices
+      id: notices
+      shell: bash
+      run: make site-notices-check
+    - name: Prepare Dependabot notice changes for review
+      id: notice_patch
+      if: failure() && steps.notices.outcome == 'failure' && github.event.pull_request.user.login == 'dependabot[bot]'
       shell: bash
       run: |
-        npm ci --ignore-scripts --prefix site/notices
-        make site-notices-check
+        version="$(python3 -c 'from importlib.metadata import version; print(version("mkdocs-material"))')"
+        [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+        sed -i.bak "s/^MATERIAL_VERSION = .*/MATERIAL_VERSION = \"$version\"/" site/scripts/generate-notice.py
+        make site-notices
+        git diff -- site/scripts/generate-notice.py site/NOTICE.txt > "$RUNNER_TEMP/site-notices.patch"
+        test -s "$RUNNER_TEMP/site-notices.patch"
+        echo "::error::Review the browser inventory and apply the site-notices-patch artifact to this PR."
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: failure() && steps.notice_patch.outcome == 'success'
+      with:
+        name: site-notices-patch
+        path: ${{ runner.temp }}/site-notices.patch
+        if-no-files-found: error
     - name: Resolve published releases and the latest release for /docs/
       shell: bash
       env:
