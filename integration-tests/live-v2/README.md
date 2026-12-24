@@ -67,7 +67,9 @@ impact runtime, fixture or harness code skip it (see `acceptance/README.md`). Th
 same `pr` scenario is a bounded manual debugging route that actually reaches the
 protected-identity phase. Only the `pr` scenario restores Actions caches: the
 host Go build/module caches and the image builds' BuildKit Go build cache mount,
-seeded before the harness and extracted after a successful run. Promotion
+seeded before the harness and extracted after a successful run. Each BuildKit
+cache transfer has a three-minute timeout. A timeout produces a warning and
+discards any partial export without changing the harness result. Promotion
 scenarios never use those caches.
 
 The `complete` scope additionally selects the core fault/accounting coverage and
