@@ -17,12 +17,12 @@ class BrewletBuildTest extends TestKitProject {
     }
 
     private ArtifactContract.Launch launch() throws IOException {
-        return ArtifactContract.parseLaunch(Files.readString(Path.of(option(argv(), "--launch"))));
+        return ArtifactContract.parseLaunch(Files.readString(staged(option(argv(), "--launch"))));
     }
 
     private Path layer(String value, String target) {
         assertTrue(value.endsWith(":" + target), value);
-        return Path.of(value.substring(0, value.length() - target.length() - 1));
+        return staged(value.substring(0, value.length() - target.length() - 1));
     }
 
     private Path jar(String name) throws IOException {
@@ -31,12 +31,23 @@ class BrewletBuildTest extends TestKitProject {
         return jar;
     }
 
-    private void assertRejectedBeforeCli(String... messages) {
+    private void assertRejectedBeforeCli(String... messages) throws IOException {
         BuildResult result = runner("brewletBuild").buildAndFail();
         for (String message : messages) {
             assertTrue(result.getOutput().contains(message), message);
         }
         assertFalse(Files.exists(argv), "the CLI must not run");
+        assertNoStagingLeft();
+    }
+
+    private void assertNoStagingLeft() throws IOException {
+        Path brewlet = project.resolve("build/brewlet");
+        if (Files.isDirectory(brewlet)) {
+            try (var files = Files.list(brewlet)) {
+                assertEquals(List.of(), files.map(path -> path.getFileName().toString())
+                        .filter(name -> name.startsWith("producer-")).toList());
+            }
+        }
     }
 
     @Test void buildPackagesTheJarAndRuntimeLibrariesAsSeparateLayers() throws IOException {
@@ -70,6 +81,7 @@ class BrewletBuildTest extends TestKitProject {
         assertEquals(List.of("--class-path", "/app/app.jar:/app/lib/*", "example.Main"), process.args());
         assertEquals("/app", process.workingDir());
         assertEquals(List.of(), process.env());
+        assertNoStagingLeft();
     }
 
     @Test void buildWithoutLibrariesHasOnlyTheApplicationLayer() throws IOException {
@@ -146,6 +158,14 @@ class BrewletBuildTest extends TestKitProject {
                 project.resolve("lib/build/libs/lib.jar").toString());
     }
 
+    @Test void nonJarLibrariesAreRejectedForTheGeneratedClasspath() throws IOException {
+        Path zip = Files.createDirectories(project.resolve("libs")).resolve("dependency.zip");
+        Files.write(zip, new byte[0]);
+        buildScript("dependencies { runtimeOnly(files(\"libs/dependency.zip\")) }");
+        assertRejectedBeforeCli("Generated launch classpath requires .jar or .JAR library filenames: " + zip,
+                "set brewlet.launch to supply an explicit classpath");
+    }
+
     @Test void symlinkLibrariesAreRejected() throws IOException {
         Path target = jar("real.jar");
         Files.createSymbolicLink(project.resolve("libs/link.jar"), target);
@@ -177,6 +197,7 @@ class BrewletBuildTest extends TestKitProject {
         buildScript("");
         assertTrue(runner("brewletBuild").buildAndFail().getOutput()
                 .contains("Brewlet CLI rejected operation (exit 3)"));
+        assertNoStagingLeft();
     }
 
     @Test void verboseLogsTheCommandWithoutChangingArguments() throws IOException {

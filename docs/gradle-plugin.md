@@ -105,6 +105,8 @@ the resolved `runtimeClasspath` configuration in a separate layer at
 Gradle builds the JAR and any project dependencies first. `compileOnly`
 dependencies are not packaged. Inputs must be regular files, not symlinks or
 directories; duplicate library filenames fail the build and name both files.
+The files are staged in a temporary directory under `build/brewlet`, which the
+task deletes once the CLI has copied them into the OCI layout.
 
 Unless `launch` is supplied, the plugin generates a descriptor with an empty
 `command` list and `/app` as the working directory. The runtime image's
@@ -117,7 +119,10 @@ appropriate executable path when required. This list does not replace the runtim
 The plugin uses `mainClass` or, if it is not set, the JAR's `Main-Class`
 manifest attribute; it does not read the `application` plugin's `mainClass`.
 The arguments include `--class-path /app/app.jar:/app/lib/*` followed by the
-main class. A main class or an explicit launch descriptor is required.
+main class. A main class or an explicit launch descriptor is required. Java's
+classpath wildcard only includes files ending in `.jar` or `.JAR`, so the
+generated descriptor rejects any other library filename; supply `launch` to
+name such files explicitly.
 
 For a runtime that expects the application to name `java`, configure the
 process settings as follows. Omit `command` when the runtime's entrypoint

@@ -52,7 +52,9 @@ descriptor. The producer never supplies a platform default.
 
 No JVM tuning or runtime ID is inferred from the Gradle JVM. Duplicate library
 filenames, symlinks, directories on the runtime classpath and a missing main
-class are rejected. JPMS modules are not supported. The plugin does not build
+class are rejected, as are library filenames not ending in `.jar` or `.JAR`
+when the descriptor is generated, because Java's classpath wildcard ignores
+them. JPMS modules are not supported. The plugin does not build
 Java beyond Gradle's own `jar` task, install a runtime, generate workload
 manifests, access Kubernetes or apply deployments. See the
 [Gradle plugin reference](../docs/gradle-plugin.md) for every option.

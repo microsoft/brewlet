@@ -61,6 +61,14 @@ final class JavaProducer {
     }
 
     private static Path generateLaunch(Inputs inputs, Path output) throws IOException {
+        // A Java classpath wildcard only matches files ending in .jar or .JAR.
+        for (Path library : inputs.libraries()) {
+            String name = library.getFileName().toString();
+            if (!name.endsWith(".jar") && !name.endsWith(".JAR")) {
+                throw new IOException("Generated launch classpath requires .jar or .JAR library filenames: "
+                        + library + "; set brewlet.launch to supply an explicit classpath");
+            }
+        }
         List<String> args = new ArrayList<>(inputs.args());
         args.addAll(List.of("--class-path", "/app/app.jar:/app/lib/*", mainClass(inputs)));
         Path launch = output.resolve("launch.json");

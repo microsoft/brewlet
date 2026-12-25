@@ -11,6 +11,7 @@ import org.gradle.api.DefaultTask;
 import org.gradle.api.GradleException;
 import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.file.DirectoryProperty;
+import org.gradle.api.file.FileSystemOperations;
 import org.gradle.api.file.RegularFileProperty;
 import org.gradle.api.provider.ListProperty;
 import org.gradle.api.provider.Property;
@@ -70,6 +71,9 @@ public abstract class BrewletBuild extends DefaultTask {
     @Inject
     protected abstract ExecOperations getExecOperations();
 
+    @Inject
+    protected abstract FileSystemOperations getFileSystemOperations();
+
     @TaskAction
     void build() {
         List<String> platforms = getPlatforms().getOrElse(List.of());
@@ -77,13 +81,12 @@ public abstract class BrewletBuild extends DefaultTask {
         if (platforms.isEmpty() || image == null || image.isBlank()) {
             throw new GradleException("InvalidPlatform: brewlet.image and explicit brewlet.platforms are required");
         }
+        Path output = getWorkDirectory().get().getAsFile().toPath().resolve("producer-" + UUID.randomUUID());
         try {
             for (String platform : platforms) {
                 ArtifactContract.parsePlatform(platform);
             }
-            Path output = Files.createDirectories(getWorkDirectory().get().getAsFile().toPath())
-                    .resolve("producer-" + UUID.randomUUID());
-            Files.createDirectory(output);
+            Files.createDirectories(output);
             Path jar = getJar().get().getAsFile().toPath();
             List<Path> libraries = getLibraries().getFiles().stream().map(File::toPath).toList();
             Path launch = getLaunch().isPresent() ? getLaunch().get().getAsFile().toPath() : null;
@@ -99,6 +102,9 @@ public abstract class BrewletBuild extends DefaultTask {
                     getProjectDirectory().get().getAsFile(), command);
         } catch (IOException | IllegalArgumentException failure) {
             throw new GradleException("Brewlet Java producer failed: " + failure.getMessage(), failure);
+        } finally {
+            // The CLI copies the staged files into the OCI layout, so they are not needed afterwards.
+            getFileSystemOperations().delete(spec -> spec.delete(output));
         }
     }
 }

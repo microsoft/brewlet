@@ -24,11 +24,15 @@ abstract class TestKitProject {
     @BeforeEach void project() throws IOException {
         argv = project.resolve("argv");
         cli = project.resolve("fake brewlet");
-        // Like the real CLI, build writes the layout index that push requires.
+        // Like the real CLI, build writes the layout index that push requires. It also keeps a copy of
+        // build/brewlet, because the task deletes its staging directory once the CLI returns.
         Files.writeString(cli, """
                 #!/bin/sh
                 printf '%%s\\n' "$@" >> '%s'
-                if [ "$1" = build ]; then mkdir -p "$4" && echo '{}' > "$4/index.json"; fi
+                if [ "$1" = build ]; then
+                  rm -rf staged && cp -R build/brewlet staged
+                  mkdir -p "$4" && echo '{}' > "$4/index.json"
+                fi
                 """.formatted(argv));
         assertTrue(cli.toFile().setExecutable(true));
         Files.writeString(project.resolve("settings.gradle.kts"),
@@ -57,6 +61,13 @@ abstract class TestKitProject {
     GradleRunner runner(String... arguments) {
         return GradleRunner.create().withProjectDir(project.toFile()).withPluginClasspath()
                 .withArguments(arguments).forwardOutput();
+    }
+
+    /** Where the fake CLI kept a copy of a path it received under build/brewlet. */
+    Path staged(String path) {
+        Path brewlet = project.resolve("build/brewlet");
+        Path received = Path.of(path);
+        return received.startsWith(brewlet) ? project.resolve("staged").resolve(brewlet.relativize(received)) : received;
     }
 
     List<String> argv() throws IOException {
