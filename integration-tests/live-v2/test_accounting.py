@@ -164,6 +164,30 @@ class AccountingTests(unittest.TestCase):
             with self.assertRaises(Failure):
                 a.guard_terminal_eviction(bad, CID)
 
+    def test_eviction_may_report_removed_container_in_last_state(self):
+        value = pod()
+        value["spec"]["restartPolicy"] = "Never"
+        value["status"].update(phase="Failed", reason="Evicted",
+                               message="Pod ephemeral local storage usage exceeds the total limit of containers 48Mi.")
+        status = value["status"]["containerStatuses"][0]
+        del status["containerID"]
+        status.update(ready=False, restartCount=1, state={"waiting": {"reason": "ContainerCreating"}},
+                      lastState={"terminated": {"reason": "ContainerStatusUnknown", "exitCode": 137}})
+        a.guard_terminal_eviction(value, CID)
+
+        for patch in ({"lastState": {}}, {"lastState": {"terminated": {"reason": "OOMKilled"}}},
+                      {"lastState": {"terminated": {"reason": "ContainerStatusUnknown",
+                                                    "containerID": "containerd://" + "b" * 64}}},
+                      {"state": {"waiting": {"reason": "CrashLoopBackOff"}}},
+                      {"containerID": "containerd://" + "b" * 64}, {"restartCount": 0}, {"restartCount": 2}):
+            with self.subTest(patch=patch), self.assertRaises(Failure):
+                bad = copy.deepcopy(value)
+                bad["status"]["containerStatuses"][0].update(patch)
+                a.guard_terminal_eviction(bad, CID)
+        value["spec"]["restartPolicy"] = "Always"
+        with self.assertRaises(Failure):
+            a.guard_terminal_eviction(value, CID)
+
     def test_pod_and_container_replacement_refused(self):
         h = SimpleNamespace(run_id=RUN, node=NODE, namespace="private")
         a.guard_pod(pod(), h, "pod-uid", CID)

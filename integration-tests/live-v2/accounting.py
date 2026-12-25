@@ -212,16 +212,22 @@ def guard_terminal_eviction(pod, cid):
     value = status.get("containerID", "")
     if value == "containerd://" + cid and status.get("restartCount") == 0:
         return
-    # Kubelet synthesizes ContainerStatusUnknown, clears the ID and can add one
-    # to restartCount after removing an evicted container. This is not a new
-    # container start; UID/Never and all pre-eviction CID checks remain required.
+    # When the running container disappears before kubelet sees its exit, it
+    # can leave ContainerCreating in state, put ContainerStatusUnknown in
+    # lastState and increment restartCount without starting another container.
+    state = status.get("state", {})
+    last = status.get("lastState", {}).get("terminated", {})
+    removed = (state.get("waiting", {}).get("reason") == "ContainerCreating"
+               and status.get("restartCount") == 1
+               and last.get("reason") == "ContainerStatusUnknown"
+               and last.get("containerID", "") in ("", "containerd://" + cid))
     require(value == "" and status.get("restartCount") in (0, 1)
-            and status.get("state", {}).get("terminated", {}).get("reason") == "ContainerStatusUnknown",
+            and (state.get("terminated", {}).get("reason") == "ContainerStatusUnknown" or removed),
             "eviction reports a different or restarted accounting container: "
             + json.dumps({"sameContainer": value == "containerd://" + cid,
                           "containerIDPresent": bool(value),
                           "restartCount": status.get("restartCount"),
-                          "state": status.get("state", {})}, sort_keys=True))
+                          "state": state, "lastTerminationReason": last.get("reason")}, sort_keys=True))
 
 
 def guard_node(node, name, uid, run_id, *, healthy=True):
