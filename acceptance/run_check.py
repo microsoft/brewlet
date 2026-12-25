@@ -29,6 +29,10 @@ CHECKS = {
         "command": ["mvn", "-B", "-q", "-f", "maven-plugin/pom.xml", "verify"],
         "scope": "contract",
         "requirements": ["MAV-01", "UP-06"]},
+    "gradle": {
+        "command": ["gradle-plugin/gradlew", "-p", "gradle-plugin", "--no-daemon", "test", "validatePlugins"],
+        "scope": "contract",
+        "requirements": ["UP-06"]},
     "documentation": {
         "command": ["make", "site-build"],
         "scope": "inspection",

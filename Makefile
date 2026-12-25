@@ -5,6 +5,7 @@ SITE_PYTHON ?= python3
 test:
 	go test -race ./...
 	mvn -B -q -f maven-plugin/pom.xml verify
+	gradle-plugin/gradlew -p gradle-plugin --no-daemon test validatePlugins
 	$(MAKE) test-python
 	$(MAKE) test-dashboard
 

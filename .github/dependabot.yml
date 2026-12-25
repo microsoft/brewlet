@@ -55,6 +55,16 @@ updates:
         update-types: [minor, patch]
     labels: [dependencies]
 
+  - package-ecosystem: gradle
+    directory: /gradle-plugin
+    schedule:
+      interval: weekly
+    groups:
+      gradle-dependencies:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    labels: [dependencies]
+
   - package-ecosystem: pip
     directory: /site
     schedule:

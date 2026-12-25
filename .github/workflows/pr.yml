@@ -23,6 +23,7 @@ jobs:
       checks: ${{ steps.scope.outputs.checks }}
       go: ${{ steps.scope.outputs.go }}
       maven: ${{ steps.scope.outputs.maven }}
+      gradle: ${{ steps.scope.outputs.gradle }}
       python: ${{ steps.scope.outputs.python }}
       legal: ${{ steps.scope.outputs.legal }}
       producer: ${{ steps.scope.outputs.producer }}
@@ -66,7 +67,7 @@ jobs:
           LISTED: ${{ steps.changes.outputs.listed }}
           FILES: ${{ steps.changes.outputs.files }}
         run: |
-          go=false maven=false python=false legal=false producer=false overlay=false
+          go=false maven=false gradle=false python=false legal=false producer=false overlay=false
           e2e=false website=false everything=false
           languages=" "
           runtime() { go=true legal=true producer=true overlay=true e2e=true; }
@@ -93,6 +94,7 @@ jobs:
                 go.mod|go.sum|*.go|cmd/*|pkg/*|shim/*|kubernetes/*|provisioner/*|conformance/*|architecture/*) runtime ;;
                 examples/*) runtime; python=true ;;
                 maven-plugin/*) maven=true legal=true producer=true ;;
+                gradle-plugin/*) gradle=true ;;
                 integration-tests/fixtures/python/*) producer=true e2e=true ;;
                 # The Maven producer check packages the Java fixture.
                 integration-tests/fixtures/java/*) producer=true ;;
@@ -116,11 +118,11 @@ jobs:
           # make legal-check inspects the packaged Maven plugin JAR.
           if test "$legal" = true; then maven=true; fi
           if test "$everything" = true; then
-            go=true maven=true python=true legal=true producer=true overlay=true e2e=true website=true
+            go=true maven=true gradle=true python=true legal=true producer=true overlay=true e2e=true website=true
             languages=" actions csharp go java-kotlin javascript-typescript python "
           fi
           checks=false
-          for selected in "$go" "$maven" "$python" "$legal" "$producer" "$overlay"; do
+          for selected in "$go" "$maven" "$gradle" "$python" "$legal" "$producer" "$overlay"; do
             if test "$selected" = true; then checks=true; fi
           done
           codeql="$(printf '%s\n' $languages | sort | python3 -c 'import json,sys; print(json.dumps([l.strip() for l in sys.stdin if l.strip()], separators=(",", ":")))')"
@@ -128,6 +130,7 @@ jobs:
             echo "checks=$checks"
             echo "go=$go"
             echo "maven=$maven"
+            echo "gradle=$gradle"
             echo "python=$python"
             echo "legal=$legal"
             echo "producer=$producer"
@@ -138,7 +141,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           {
             echo "### Impacted PR checks"
-            echo "checks=$checks go=$go maven=$maven python=$python legal=$legal producer=$producer overlay=$overlay"
+            echo "checks=$checks go=$go maven=$maven gradle=$gradle python=$python legal=$legal producer=$producer overlay=$overlay"
             echo "e2e=$e2e website=$website codeql=$codeql"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -151,6 +154,7 @@ jobs:
       source: ${{ needs.context.outputs.source }}
       go: ${{ needs.context.outputs.go == 'true' }}
       maven: ${{ needs.context.outputs.maven == 'true' }}
+      gradle: ${{ needs.context.outputs.gradle == 'true' }}
       python: ${{ needs.context.outputs.python == 'true' }}
       legal: ${{ needs.context.outputs.legal == 'true' }}
       producer: ${{ needs.context.outputs.producer == 'true' }}

@@ -53,6 +53,7 @@ class InfrastructureWorkflowTests(unittest.TestCase):
                       **{"/integration-tests/fixtures/java/" + name:
                          "integration-tests/fixtures/java/" + name + "/pom.xml"
                          for name in ("app", "bom", "dependency")}},
+            "gradle": {"/gradle-plugin": "gradle-plugin/build.gradle.kts"},
             "pip": {"/site": "site/requirements.txt"},
             "nuget": {"/integration-tests/fixtures/dotnet": "integration-tests/fixtures/dotnet/global.json",
                       **{"/integration-tests/fixtures/dotnet/" + name:
@@ -70,13 +71,14 @@ class InfrastructureWorkflowTests(unittest.TestCase):
             for manifest in expected[ecosystem].values():
                 self.assertTrue((ROOT / manifest).exists(), manifest)
 
-    def test_dependabot_groups_maven_minor_and_patch_updates(self):
+    def test_dependabot_groups_maven_and_gradle_minor_and_patch_updates(self):
         text = (ROOT / ".github/dependabot.yml").read_text()
-        maven = text.split("  - package-ecosystem: maven\n", 1)[1].split(
-            "\n  - package-ecosystem:", 1)[0]
-        self.assertIn('    groups:\n      maven-dependencies:\n'
-                      '        patterns: ["*"]\n'
-                      '        update-types: [minor, patch]\n', maven)
+        for ecosystem in ("maven", "gradle"):
+            section = text.split(f"  - package-ecosystem: {ecosystem}\n", 1)[1].split(
+                "\n  - package-ecosystem:", 1)[0]
+            self.assertIn(f'    groups:\n      {ecosystem}-dependencies:\n'
+                          '        patterns: ["*"]\n'
+                          '        update-types: [minor, patch]\n', section)
 
     def test_pages_deploys_only_a_successful_checked_main_build(self):
         text = (WORKFLOWS / "site-deploy.yml").read_text()

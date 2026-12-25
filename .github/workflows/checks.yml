@@ -17,6 +17,10 @@ on:
         description: Maven plugin contracts
         type: boolean
         default: true
+      gradle:
+        description: Gradle plugin contracts
+        type: boolean
+        default: true
       python:
         description: Offline safeguard and ledger structure checks
         type: boolean
@@ -43,7 +47,7 @@ permissions:
 
 jobs:
   contracts:
-    if: inputs.go || inputs.maven || inputs.python || inputs.legal
+    if: inputs.go || inputs.maven || inputs.gradle || inputs.python || inputs.legal
     runs-on: ubuntu-24.04
     steps:
       - name: Require an immutable source
@@ -70,7 +74,7 @@ jobs:
           restore-keys: |
             go-contracts-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}-
             go-contracts-${{ runner.os }}-${{ runner.arch }}-
-      - if: inputs.maven || inputs.legal
+      - if: inputs.maven || inputs.gradle || inputs.legal
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
@@ -89,6 +93,13 @@ jobs:
       - name: Execute Maven contracts once and retain a public receipt
         if: inputs.maven || inputs.legal
         run: python3 acceptance/run_check.py maven
+      # Executing gradlew runs the committed wrapper JAR, so verify it against Gradle's published checksums first.
+      - name: Validate the Gradle wrapper
+        if: inputs.gradle
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+      - name: Execute Gradle plugin contracts once and retain a public receipt
+        if: inputs.gradle
+        run: python3 acceptance/run_check.py gradle
       - name: Offline safeguard and ledger structure checks
         if: inputs.python
         run: make test-python
@@ -110,7 +121,7 @@ jobs:
             ~/go/pkg/mod
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always() && (inputs.go || inputs.maven || inputs.legal)
+        if: always() && (inputs.go || inputs.maven || inputs.gradle || inputs.legal)
         with:
           name: checks-contracts-${{ inputs.source }}
           path: acceptance-export/*.json
