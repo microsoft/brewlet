@@ -13,7 +13,8 @@ See the [security guidance](docs/security.md) for trust boundaries and
 ## Prerequisites
 
 Development requires Go 1.26 or newer. The optional Maven producer requires
-Maven and JDK 17+; Python 3.12+ is used by the validation tooling.
+Maven and JDK 17+, and the optional Gradle producer requires JDK 17+ (its
+wrapper downloads Gradle); Python 3.12+ is used by the validation tooling.
 
 Alternatively, use the builder image, which bundles every pinned tool needed to
 build, test and release Brewlet (Go, Temurin JDK 21 and Maven, Python 3.12 with
@@ -112,8 +113,8 @@ profiles through reviewed Helm values. Continue with
 
 ## Build and test
 
-Run the portable unit and contract checks, Maven verification, and ledger
-structure checks:
+Run the portable unit and contract checks, Maven and Gradle plugin
+verification, and ledger structure checks:
 
 ```bash
 make test
