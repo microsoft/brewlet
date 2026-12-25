@@ -1,0 +1,200 @@
+package sh.brewlet.gradle;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.jar.JarOutputStream;
+import org.gradle.testkit.runner.BuildResult;
+import org.gradle.testkit.runner.TaskOutcome;
+import org.junit.jupiter.api.Test;
+
+class BrewletBuildTest extends TestKitProject {
+    private String option(List<String> argv, String name) {
+        return argv.get(argv.indexOf(name) + 1);
+    }
+
+    private ArtifactContract.Launch launch() throws IOException {
+        return ArtifactContract.parseLaunch(Files.readString(Path.of(option(argv(), "--launch"))));
+    }
+
+    private Path layer(String value, String target) {
+        assertTrue(value.endsWith(":" + target), value);
+        return Path.of(value.substring(0, value.length() - target.length() - 1));
+    }
+
+    private Path jar(String name) throws IOException {
+        Path jar = Files.createDirectories(project.resolve("libs")).resolve(name);
+        new JarOutputStream(Files.newOutputStream(jar)).close();
+        return jar;
+    }
+
+    private void assertRejectedBeforeCli(String... messages) {
+        BuildResult result = runner("brewletBuild").buildAndFail();
+        for (String message : messages) {
+            assertTrue(result.getOutput().contains(message), message);
+        }
+        assertFalse(Files.exists(argv), "the CLI must not run");
+    }
+
+    @Test void buildPackagesTheJarAndRuntimeLibrariesAsSeparateLayers() throws IOException {
+        jar("extra.jar");
+        jar("compile-only.jar");
+        buildScript("""
+                dependencies {
+                    implementation(files("libs/extra.jar"))
+                    compileOnly(files("libs/compile-only.jar"))
+                }
+                """);
+        BuildResult result = runner("brewletBuild").build();
+        assertEquals(TaskOutcome.SUCCESS, outcome(result, ":jar"));
+        assertEquals(TaskOutcome.SUCCESS, outcome(result, ":lib:jar"));
+        List<String> argv = argv();
+        assertEquals(List.of("build", "registry.test/app:v2", "--store",
+                project.resolve("build/brewlet/oci").toString(),
+                "--platform", "linux/arm64", "--platform", "linux/amd64", "--launch"), argv.subList(0, 9));
+        assertFalse(argv.contains("push"), "build must not publish");
+        assertEquals(2, argv.stream().filter("--layer"::equals).count());
+        Path libraries = layer(option(argv, "--layer"), "/app/lib");
+        try (var files = Files.list(libraries)) {
+            assertEquals(List.of("extra.jar", "lib.jar"),
+                    files.map(path -> path.getFileName().toString()).sorted().toList());
+        }
+        Path application = layer(argv.get(argv.lastIndexOf("--layer") + 1), "/app");
+        assertArrayEquals(Files.readAllBytes(project.resolve("build/libs/app.jar")),
+                Files.readAllBytes(application.resolve("app.jar")));
+        var process = launch().process();
+        assertEquals(List.of(), process.command());
+        assertEquals(List.of("--class-path", "/app/app.jar:/app/lib/*", "example.Main"), process.args());
+        assertEquals("/app", process.workingDir());
+        assertEquals(List.of(), process.env());
+    }
+
+    @Test void buildWithoutLibrariesHasOnlyTheApplicationLayer() throws IOException {
+        buildScript("configurations.implementation { dependencies.clear() }");
+        runner("brewletBuild").build();
+        List<String> argv = argv();
+        assertEquals(1, argv.stream().filter("--layer"::equals).count());
+        layer(option(argv, "--layer"), "/app");
+    }
+
+    @Test void mainClassFallsBackToTheJarManifest() throws IOException {
+        buildScript("""
+                brewlet.mainClass.unset()
+                tasks.jar { manifest { attributes("Main-Class" to "example.FromManifest") } }
+                """);
+        runner("brewletBuild").build();
+        assertEquals(List.of("--class-path", "/app/app.jar:/app/lib/*", "example.FromManifest"),
+                launch().process().args());
+    }
+
+    @Test void processSettingsGoIntoTheGeneratedDescriptor() throws IOException {
+        buildScript("""
+                brewlet.process {
+                    command.add("/usr/bin/java")
+                    args.addAll("-Xmx64m", "-Dmessage=two \\"quoted\\" words\\\\")
+                    workingDir = "/app/work"
+                    env.put("B_MODE", "production, blue")
+                    env.put("A_EMPTY", "")
+                }
+                """);
+        runner("brewletBuild").build();
+        var process = launch().process();
+        assertEquals(List.of("/usr/bin/java"), process.command());
+        assertEquals(List.of("-Xmx64m", "-Dmessage=two \"quoted\" words\\",
+                "--class-path", "/app/app.jar:/app/lib/*", "example.Main"), process.args());
+        assertEquals("/app/work", process.workingDir());
+        assertEquals(List.of(new ArtifactContract.Env("B_MODE", "production, blue"),
+                new ArtifactContract.Env("A_EMPTY", "")), process.env());
+    }
+
+    @Test void suppliedLaunchIsUsedUnchangedAndOverridesProcessSettings() throws IOException {
+        String content = "{\"schemaVersion\":1,\"process\":{\"command\":[\"java\"]}}";
+        Files.writeString(project.resolve("launch.json"), content);
+        buildScript("""
+                brewlet {
+                    mainClass.unset()
+                    launch = layout.projectDirectory.file("launch.json")
+                    process {
+                        workingDir = "relative"
+                        env.put("PATH", "/bin")
+                    }
+                }
+                """);
+        runner("brewletBuild").build();
+        assertEquals(project.resolve("launch.json").toString(), option(argv(), "--launch"));
+        assertEquals(content, Files.readString(project.resolve("launch.json")));
+    }
+
+    @Test void invalidSuppliedLaunchIsRejectedBeforeTheCli() throws IOException {
+        Files.writeString(project.resolve("launch.json"), "{\"schemaVersion\":2,\"process\":{}}");
+        buildScript("brewlet.launch = layout.projectDirectory.file(\"launch.json\")");
+        assertRejectedBeforeCli("InvalidLaunchConfig: schemaVersion 1 required");
+    }
+
+    @Test void invalidGeneratedProcessIsRejectedBeforeTheCli() throws IOException {
+        buildScript("brewlet.process.env.put(\"PATH\", \"/bin\")");
+        assertRejectedBeforeCli("InvalidLaunchConfig: invalid or duplicate env \"PATH\"");
+    }
+
+    @Test void duplicateLibraryFilenamesAreRejected() throws IOException {
+        Path first = jar("lib.jar");
+        buildScript("dependencies { implementation(files(\"libs/lib.jar\")) }");
+        assertRejectedBeforeCli("Duplicate library filename lib.jar in /app/lib", first.toString(),
+                project.resolve("lib/build/libs/lib.jar").toString());
+    }
+
+    @Test void symlinkLibrariesAreRejected() throws IOException {
+        Path target = jar("real.jar");
+        Files.createSymbolicLink(project.resolve("libs/link.jar"), target);
+        buildScript("dependencies { implementation(files(\"libs/link.jar\")) }");
+        assertRejectedBeforeCli("Symlinks are not accepted as producer inputs: "
+                + project.resolve("libs/link.jar"));
+    }
+
+    @Test void missingMainClassIsRejected() throws IOException {
+        buildScript("brewlet.mainClass.unset()");
+        assertRejectedBeforeCli("Set brewlet.mainClass or brewlet.launch; the project JAR app.jar "
+                + "has no Main-Class manifest attribute");
+    }
+
+    @Test void imageAndPlatformsAreRequired() throws IOException {
+        buildScript("brewlet.platforms.empty()");
+        assertRejectedBeforeCli("InvalidPlatform: brewlet.image and explicit brewlet.platforms are required");
+        buildScript("brewlet.image.unset()");
+        assertRejectedBeforeCli("InvalidPlatform: brewlet.image and explicit brewlet.platforms are required");
+    }
+
+    @Test void invalidPlatformsAreRejectedBeforeTheCli() throws IOException {
+        buildScript("brewlet.platforms = listOf(\"Linux/amd64\")");
+        assertRejectedBeforeCli("InvalidPlatform: invalid component \"Linux\"");
+    }
+
+    @Test void cliFailureFailsTheTask() throws IOException {
+        Files.writeString(cli, "#!/bin/sh\nexit 3\n");
+        buildScript("");
+        assertTrue(runner("brewletBuild").buildAndFail().getOutput()
+                .contains("Brewlet CLI rejected operation (exit 3)"));
+    }
+
+    @Test void verboseLogsTheCommandWithoutChangingArguments() throws IOException {
+        buildScript("brewlet.verbose = true");
+        String output = runner("brewletBuild").build().getOutput();
+        List<String> argv = argv();
+        assertTrue(output.contains("Executing: '" + cli + "' build registry.test/app:v2 --store "), output);
+        assertTrue(output.contains(" --layer " + argv.get(argv.lastIndexOf("--layer") + 1)), output);
+        buildScript("");
+        assertFalse(runner("brewletBuild").build().getOutput().contains("Executing:"));
+    }
+
+    @Test void configurationCacheIsReused() throws IOException {
+        buildScript("");
+        runner("brewletBuild", "--configuration-cache").build();
+        BuildResult again = runner("brewletBuild", "--configuration-cache").build();
+        assertTrue(again.getOutput().contains("Reusing configuration cache."), again.getOutput());
+        assertEquals(TaskOutcome.SUCCESS, outcome(again, ":brewletBuild"), "the CLI always runs");
+        assertEquals(2, argv().stream().filter("build"::equals).count());
+    }
+}

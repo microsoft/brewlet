@@ -19,3 +19,5 @@
 .DS_Store
 .brewlet/
 /integration-tests/live-v2/run-*/
+/gradle-plugin/.gradle/
+/gradle-plugin/build/
