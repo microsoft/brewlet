@@ -33,7 +33,6 @@ public final class BrewletPlugin implements Plugin<Project> {
             task.getProcess().getWorkingDir().set(brewlet.getProcess().getWorkingDir());
             task.getProcess().getEnv().set(brewlet.getProcess().getEnv());
             task.getWorkDirectory().set(project.getLayout().getBuildDirectory().dir("brewlet"));
-            task.getProjectDirectory().set(project.getLayout().getProjectDirectory());
         });
     }
 

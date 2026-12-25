@@ -24,16 +24,16 @@ abstract class TestKitProject {
     @BeforeEach void project() throws IOException {
         argv = project.resolve("argv");
         cli = project.resolve("fake brewlet");
-        // Like the real CLI, build writes the layout index that push requires. It also keeps a copy of
-        // build/brewlet, because the task deletes its staging directory once the CLI returns.
+        // Like the real CLI, build writes the layout index that push requires. It runs in the staging
+        // directory and keeps a copy of it, because the task deletes that directory once the CLI returns.
         Files.writeString(cli, """
                 #!/bin/sh
                 printf '%%s\\n' "$@" >> '%s'
                 if [ "$1" = build ]; then
-                  rm -rf staged && cp -R build/brewlet staged
+                  rm -rf '%s' && cp -Rp . '%s'
                   mkdir -p "$4" && echo '{}' > "$4/index.json"
                 fi
-                """.formatted(argv));
+                """.formatted(argv, project.resolve("staged"), project.resolve("staged")));
         assertTrue(cli.toFile().setExecutable(true));
         Files.writeString(project.resolve("settings.gradle.kts"),
                 "rootProject.name = \"app\"\ninclude(\"lib\")\n");
@@ -63,11 +63,13 @@ abstract class TestKitProject {
                 .withArguments(arguments).forwardOutput();
     }
 
-    /** Where the fake CLI kept a copy of a path it received under build/brewlet. */
+    /** Where the fake CLI kept a copy of a staged path it received. */
     Path staged(String path) {
-        Path brewlet = project.resolve("build/brewlet");
         Path received = Path.of(path);
-        return received.startsWith(brewlet) ? project.resolve("staged").resolve(brewlet.relativize(received)) : received;
+        if (received.isAbsolute() && !received.startsWith(project.resolve("build/brewlet"))) {
+            return received;
+        }
+        return project.resolve("staged").resolve(received.getFileName());
     }
 
     List<String> argv() throws IOException {

@@ -65,9 +65,6 @@ public abstract class BrewletBuild extends DefaultTask {
     @Internal
     public abstract DirectoryProperty getWorkDirectory();
 
-    @Internal
-    public abstract DirectoryProperty getProjectDirectory();
-
     @Inject
     protected abstract ExecOperations getExecOperations();
 
@@ -98,8 +95,7 @@ public abstract class BrewletBuild extends DefaultTask {
                     getProcess().getArgs().get(), getProcess().getWorkingDir().get(), env), output);
             List<String> command = JavaProducer.command(getExecutable().get(), image,
                     getStore().get().getAsFile().toPath(), platforms, prepared);
-            Cli.run(getExecOperations(), getLogger(), getVerbose().get(),
-                    getProjectDirectory().get().getAsFile(), command);
+            Cli.run(getExecOperations(), getLogger(), getVerbose().get(), output.toFile(), command);
         } catch (IOException | IllegalArgumentException failure) {
             throw new GradleException("Brewlet Java producer failed: " + failure.getMessage(), failure);
         } finally {

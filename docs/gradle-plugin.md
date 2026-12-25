@@ -106,7 +106,10 @@ Gradle builds the JAR and any project dependencies first. `compileOnly`
 dependencies are not packaged. Inputs must be regular files, not symlinks or
 directories; duplicate library filenames fail the build and name both files.
 The files are staged in a temporary directory under `build/brewlet`, which the
-task deletes once the CLI has copied them into the OCI layout.
+task deletes once the CLI has copied them into the OCI layout. Staged files are
+made readable by any user (`0644`, directories `0755`) whatever the umask or the
+input modes, because the runtime may run the application as an arbitrary UID;
+the input files are not modified.
 
 Unless `launch` is supplied, the plugin generates a descriptor with an empty
 `command` list and `/app` as the working directory. The runtime image's

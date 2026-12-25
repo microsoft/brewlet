@@ -7,6 +7,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -31,7 +32,8 @@ final class JavaProducer {
     private static Path stageApplication(Path jar, Path output) throws IOException {
         requireFile(jar);
         Path app = Files.createDirectory(output.resolve("application"));
-        Files.copy(jar, app.resolve("app.jar"), StandardCopyOption.COPY_ATTRIBUTES);
+        stage(jar, app.resolve("app.jar"));
+        readableByAnyUser(app, "rwxr-xr-x");
         Files.setLastModifiedTime(app, FileTime.fromMillis(0));
         return app;
     }
@@ -48,10 +50,24 @@ final class JavaProducer {
                 throw new IOException("Duplicate library filename " + name + " in /app/lib: "
                         + previous + " and " + source);
             }
-            Files.copy(source, libraries.resolve(name), StandardCopyOption.COPY_ATTRIBUTES);
+            stage(source, libraries.resolve(name));
         }
+        readableByAnyUser(libraries, "rwxr-xr-x");
         Files.setLastModifiedTime(libraries, FileTime.fromMillis(0));
         return libraries;
+    }
+
+    private static void stage(Path source, Path target) throws IOException {
+        Files.copy(source, target, StandardCopyOption.COPY_ATTRIBUTES);
+        readableByAnyUser(target, "rw-r--r--");
+    }
+
+    // The CLI rejects layer entries that an arbitrary runtime UID cannot read, so staged modes must not
+    // depend on the umask or on the modes of the inputs, which stay unchanged.
+    private static void readableByAnyUser(Path path, String permissions) throws IOException {
+        if (Files.getFileStore(path).supportsFileAttributeView("posix")) {
+            Files.setPosixFilePermissions(path, PosixFilePermissions.fromString(permissions));
+        }
     }
 
     private static Path suppliedLaunch(Path launch) throws IOException {
@@ -100,10 +116,12 @@ final class JavaProducer {
             command.addAll(List.of("--platform", platform));
         }
         command.addAll(List.of("--launch", prepared.launch().toString()));
+        // Layer sources are relative to the staging directory, where the CLI runs: the CLI reads anything
+        // before the first colon of a --layer value as a platform, so an absolute path must not reach it.
         if (prepared.libraries() != null) {
-            command.addAll(List.of("--layer", prepared.libraries() + ":/app/lib"));
+            command.addAll(List.of("--layer", prepared.libraries().getFileName() + ":/app/lib"));
         }
-        command.addAll(List.of("--layer", prepared.application() + ":/app"));
+        command.addAll(List.of("--layer", prepared.application().getFileName() + ":/app"));
         return command;
     }
 

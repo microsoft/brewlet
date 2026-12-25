@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.jar.JarOutputStream;
 import org.gradle.testkit.runner.BuildResult;
@@ -68,6 +69,8 @@ class BrewletBuildTest extends TestKitProject {
                 "--platform", "linux/arm64", "--platform", "linux/amd64", "--launch"), argv.subList(0, 9));
         assertFalse(argv.contains("push"), "build must not publish");
         assertEquals(2, argv.stream().filter("--layer"::equals).count());
+        assertEquals("libraries:/app/lib", option(argv, "--layer"));
+        assertEquals("application:/app", argv.get(argv.lastIndexOf("--layer") + 1));
         Path libraries = layer(option(argv, "--layer"), "/app/lib");
         try (var files = Files.list(libraries)) {
             assertEquals(List.of("extra.jar", "lib.jar"),
@@ -82,6 +85,24 @@ class BrewletBuildTest extends TestKitProject {
         assertEquals("/app", process.workingDir());
         assertEquals(List.of(), process.env());
         assertNoStagingLeft();
+    }
+
+    @Test void stagedFilesAreReadableByAnyUserWhateverTheInputModes() throws IOException {
+        Path library = jar("private.jar");
+        Files.setPosixFilePermissions(library, PosixFilePermissions.fromString("rw-------"));
+        buildScript("dependencies { implementation(files(\"libs/private.jar\")) }");
+        runner("brewletBuild").build();
+        Path libraries = layer(option(argv(), "--layer"), "/app/lib");
+        Path application = layer(argv().get(argv().lastIndexOf("--layer") + 1), "/app");
+        assertEquals("rwxr-xr-x", mode(libraries));
+        assertEquals("rwxr-xr-x", mode(application));
+        assertEquals("rw-r--r--", mode(libraries.resolve("private.jar")));
+        assertEquals("rw-r--r--", mode(application.resolve("app.jar")));
+        assertEquals("rw-------", mode(library), "inputs must not be modified");
+    }
+
+    private static String mode(Path path) throws IOException {
+        return PosixFilePermissions.toString(Files.getPosixFilePermissions(path));
     }
 
     @Test void buildWithoutLibrariesHasOnlyTheApplicationLayer() throws IOException {
