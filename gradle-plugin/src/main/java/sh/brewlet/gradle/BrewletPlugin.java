@@ -1,8 +1,11 @@
 package sh.brewlet.gradle;
 
+import java.nio.file.Path;
 import org.gradle.api.Plugin;
 import org.gradle.api.Project;
+import org.gradle.api.file.Directory;
 import org.gradle.api.plugins.JavaPlugin;
+import org.gradle.api.provider.Provider;
 import org.gradle.jvm.tasks.Jar;
 
 public final class BrewletPlugin implements Plugin<Project> {
@@ -25,7 +28,7 @@ public final class BrewletPlugin implements Plugin<Project> {
             task.getPlatforms().set(brewlet.getPlatforms());
             task.getMainClass().set(brewlet.getMainClass());
             task.getLaunch().set(brewlet.getLaunch());
-            task.getExecutable().set(brewlet.getExecutable());
+            task.getExecutable().set(executable(project, brewlet));
             task.getVerbose().set(brewlet.getVerbose());
             task.getStore().set(brewlet.getStore());
             task.getProcess().getCommand().set(brewlet.getProcess().getCommand());
@@ -41,11 +44,18 @@ public final class BrewletPlugin implements Plugin<Project> {
             task.setGroup("brewlet");
             task.setDescription("Uploads the OCI layout written by brewletBuild, unchanged.");
             task.getImage().set(brewlet.getImage());
-            task.getExecutable().set(brewlet.getExecutable());
+            task.getExecutable().set(executable(project, brewlet));
             task.getVerbose().set(brewlet.getVerbose());
             task.getStore().set(brewlet.getStore());
             task.getProjectDirectory().set(project.getLayout().getProjectDirectory());
             task.mustRunAfter(project.getTasks().withType(BrewletBuild.class));
         });
+    }
+
+    /** Resolves relative paths against the project directory; a bare name is still looked up in PATH. */
+    private static Provider<String> executable(Project project, BrewletExtension brewlet) {
+        Directory directory = project.getLayout().getProjectDirectory();
+        return brewlet.getExecutable().map(value -> Path.of(value).getNameCount() > 1
+                ? directory.file(value).getAsFile().getPath() : value);
     }
 }

@@ -213,6 +213,23 @@ class BrewletBuildTest extends TestKitProject {
         assertRejectedBeforeCli("InvalidPlatform: invalid component \"Linux\"");
     }
 
+    @Test void relativeExecutableIsResolvedAgainstTheProjectDirectory() throws IOException {
+        Files.move(cli, Files.createDirectories(project.resolve("tools")).resolve("brewlet"));
+        buildScript("brewlet.executable = \"./tools/brewlet\"");
+        runner("brewletBuild", "brewletPush").build();
+        assertEquals(1, argv().stream().filter("build"::equals).count());
+        assertEquals(1, argv().stream().filter("push"::equals).count());
+    }
+
+    @Test void bareExecutableNameIsLookedUpInPath() throws IOException {
+        buildScript("""
+                brewlet.executable = "sh"
+                brewlet.verbose = true
+                """);
+        // The shell rejects "build" as a script, but the logged command shows the name was not resolved.
+        assertTrue(runner("brewletBuild").buildAndFail().getOutput().contains("Executing: sh build "));
+    }
+
     @Test void cliFailureFailsTheTask() throws IOException {
         Files.writeString(cli, "#!/bin/sh\nexit 3\n");
         buildScript("");

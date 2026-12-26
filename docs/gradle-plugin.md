@@ -83,7 +83,7 @@ brewlet {
 | --- | --- | --- | --- |
 | `image` | No | None | Image reference. `brewletPush` must use the one `brewletBuild` used. |
 | `platforms` | No, for `brewletBuild` | None | Explicit platform list, such as `listOf("linux/amd64", "linux/arm64")`. |
-| `executable` | Yes | `brewlet` | CLI executable or path. |
+| `executable` | Yes | `brewlet` | CLI executable or path. Relative paths start at the project directory; a bare name is looked up in `PATH`. |
 | `verbose` | Yes | `false` | Log external commands before execution. |
 | `store` | Yes | `build/brewlet/oci` | OCI layout written by `brewletBuild` and read by `brewletPush`. |
 | `launch` | Yes | Generated descriptor | Path to an authoritative version-1 launch descriptor. The plugin validates it but does not rewrite it. |
