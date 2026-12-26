@@ -41,7 +41,7 @@ class ArtifactTests(unittest.TestCase):
     def fixture(self):
         source = "a" * 40
         name = "checks-contracts-" + source
-        files = {"go-contracts.json": b"{}", "maven.json": b"{}"}
+        files = {"go-contracts.json": b"{}", "maven.json": b"{}", "gradle.json": b"{}"}
         record = {"runId": 11, "artifactId": 22, "name": name}
         responses = {
             "/actions/runs/11": {"event": "schedule", "head_sha": source,
@@ -78,7 +78,7 @@ class ArtifactTests(unittest.TestCase):
         for name in ("e2e-amd64-pr-", "e2e-amd64-control-", "checks-unrelated-"):
             with self.assertRaises(ValueError):
                 index.artifact_files(name + "a" * 40, "a" * 40)
-        self.assertEqual(31, len(index.required_files()))
+        self.assertEqual(32, len(index.required_files()))
         self.assertNotIn("pr-e2e-amd64.json", index.required_files())
 
     def test_documentation_receipts_come_from_the_standalone_website_workflow(self):

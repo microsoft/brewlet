@@ -52,7 +52,7 @@ def index_document(path):
 
 def artifact_files(name, source):
     if name == f"checks-contracts-{source}":
-        return ".github/workflows/release-gate-tests.yml", {"go-contracts.json", "maven.json"}
+        return ".github/workflows/release-gate-tests.yml", {"go-contracts.json", "maven.json", "gradle.json"}
     if name == f"checks-documentation-{source}":
         return ".github/workflows/site-pages.yml", {"documentation.json"}
     for arch in ("amd64", "arm64"):

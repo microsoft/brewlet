@@ -93,7 +93,7 @@ package that layout unchanged and write a launch descriptor that matches it.
 | [Spring Boot extracted JAR](#extracted-layout-recommended-for-production) | `app.jar` plus its `lib/` directory | `java -jar /app/app.jar` |
 | [Quarkus fast-jar](#quarkus) (default) | The **whole** `quarkus-app/` directory | `java -jar /app/quarkus-run.jar` |
 | Quarkus uber-jar | The single `*-runner.jar` | `java -jar /app/app.jar` |
-| [Plain Java thin JAR](#plain-java-applications-and-the-maven-plugin) | Application JAR plus dependency JARs | `java --class-path '/app/app.jar:/app/lib/*' com.example.Main` |
+| [Plain Java thin JAR](#plain-java-applications-and-the-maven-and-gradle-plugins) | Application JAR plus dependency JARs | `java --class-path '/app/app.jar:/app/lib/*' com.example.Main` |
 | [WAR or EAR on a platform-provided application server](#war-and-ear-applications-on-a-platform-provided-application-server) | The `.war` or `.ear`, plus any server configuration the platform delegates to the application | The server's own bootstrap class from the runtime image, for example `java -classpath /usr/local/tomcat/bin/bootstrap.jar:... org.apache.catalina.startup.Bootstrap start` |
 
 Two mistakes cause most first-run failures:
@@ -401,7 +401,7 @@ layers better, so prefer it unless your tooling needs one file.
 - **Graceful shutdown.** Set `quarkus.shutdown.timeout` below the Pod's
   `terminationGracePeriodSeconds`.
 
-## Plain Java applications and the Maven plugin
+## Plain Java applications and the Maven and Gradle plugins
 
 For an application that is a thin JAR plus ordinary dependency JARs, create
 `brewlet/` if needed and save a descriptor such as this as
@@ -460,9 +460,26 @@ plugin does not understand framework packaging formats:
   [WAR and EAR applications](#war-and-ear-applications-on-a-platform-provided-application-server);
   the plugin does not handle these packaging types.
 
-There is no Gradle plugin. Gradle builds call the same `brewlet build` and
-`brewlet push` commands, for example from an `Exec` task or a CI step after
-`./gradlew build`.
+The optional [Gradle plugin](gradle-plugin.md) packages the same classpath
+layout for Gradle projects: the `jar` task's output at `/app/app.jar` and the
+resolved `runtimeClasspath` at `/app/lib`. It does not support JPMS modules and
+is not published yet; apply it from a matching source checkout as an included
+build. Configure it in `build.gradle.kts`, then build and publish:
+
+```kotlin
+brewlet {
+    image = "registry.example.com/apps/orders:v2"
+    platforms = listOf("linux/amd64", "linux/arm64")
+    mainClass = "com.example.Main"
+}
+```
+
+```sh
+./gradlew brewletBuild brewletPush
+```
+
+The same framework limits apply: use the Spring Boot and Quarkus recipes
+above, and package WAR and EAR archives with the generic CLI.
 
 ## WAR and EAR applications on a platform-provided application server
 
@@ -603,7 +620,7 @@ Compile against the platform library but leave it out of the package:
     ```
 
 Spring Boot's repackaged JAR, Quarkus' `lib/` directory and the
-[Brewlet Maven plugin](#plain-java-applications-and-the-maven-plugin) do not
+[Brewlet Maven and Gradle plugins](#plain-java-applications-and-the-maven-and-gradle-plugins) do not
 include `provided`/`compileOnly` dependencies. Check the packaged files with
 `brewlet inspect`, and exclude transitive copies too: two copies of the same
 library on different loaders cause `LinkageError`, split-package errors or

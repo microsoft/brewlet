@@ -157,13 +157,13 @@ class WorkflowTests(unittest.TestCase):
         return outputs
 
     def test_pr_classifier_selects_impacted_checks_and_fails_closed_to_everything(self):
-        flags = ("go", "maven", "python", "legal", "producer", "overlay", "e2e", "website")
+        flags = ("go", "maven", "gradle", "python", "legal", "producer", "overlay", "e2e", "website")
         every = ["actions", "csharp", "go", "java-kotlin", "javascript-typescript", "python"]
         def expect(files, selected, languages=(), listed="true"):
             outputs = self.classify(files, listed)
             for flag in flags:
                 self.assertEqual("true" if flag in selected else "false", outputs[flag], (files, flag))
-            checks = any(flag in selected for flag in ("go", "maven", "python", "legal", "producer", "overlay"))
+            checks = any(flag in selected for flag in ("go", "maven", "gradle", "python", "legal", "producer", "overlay"))
             self.assertEqual("true" if checks else "false", outputs["checks"], files)
             self.assertEqual(sorted(languages), outputs["codeql"], files)
             self.assertNotIn("e2e_languages", outputs)
@@ -183,6 +183,10 @@ class WorkflowTests(unittest.TestCase):
         expect(["pkg/runtime/x.go"], runtime, ["go"])
         expect(["go.sum", "docs/index.md"], runtime | {"website"}, ["go"])
         expect(["maven-plugin/src/main/java/A.java"], {"maven", "legal", "producer"}, ["java-kotlin"])
+        expect(["gradle-plugin/src/main/java/A.java"], {"gradle"}, ["java-kotlin"])
+        expect(["gradle-plugin/build.gradle.kts"], {"gradle"}, ["java-kotlin"])
+        expect(["gradle-plugin/gradle/wrapper/gradle-wrapper.properties"], {"gradle"})
+        expect(["docs/gradle-plugin.md"], {"website"})
         expect(["integration-tests/fixtures/python/app/main.py"], {"producer", "e2e"}, ["python"])
         expect(["integration-tests/fixtures/check.py"], {"producer", "e2e"}, ["python"])
         expect(["integration-tests/fixtures/runtimes/python.Dockerfile"], {"producer", "e2e"})
@@ -227,6 +231,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("if: inputs.maven || inputs.legal", maven)
         self.assertLess(contracts.index("run_check.py maven"), contracts.index("make legal-check"))
 
+    def test_gradle_wrapper_is_validated_before_the_gradle_check_runs_it(self):
+        checks = (ROOT / ".github/workflows/checks.yml").read_text()
+        contracts = checks.split("\n  contracts:", 1)[1].split("\n  producer-integration:", 1)[0]
+        validation = contracts.split("Validate the Gradle wrapper", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("if: inputs.gradle", validation)
+        self.assertRegex(validation, r"uses: gradle/actions/wrapper-validation@[0-9a-f]{40}\n")
+        self.assertLess(contracts.index("Validate the Gradle wrapper"), contracts.index("run_check.py gradle"))
+
     def test_go_jobs_restore_per_job_caches_that_release_gate_tests_refreshes(self):
         text = (ROOT / ".github/workflows/checks.yml").read_text()
         contracts = text.split("\n  contracts:", 1)[1].split("\n  producer-integration:", 1)[0]
@@ -248,7 +260,7 @@ class WorkflowTests(unittest.TestCase):
         dispatch = text.split("  workflow_dispatch:", 1)[1].split("  workflow_call:", 1)[0]
         self.assertEqual("\n", dispatch)
         checks = text.split("\n  checks:", 1)[1].split("\n\n", 1)[0]
-        for scope in ("go", "maven", "python", "legal", "producer", "overlay"):
+        for scope in ("go", "maven", "gradle", "python", "legal", "producer", "overlay"):
             self.assertNotIn("      " + scope + ":", checks)
         codeql = text.split("\n  codeql:", 1)[1].split("\n\n", 1)[0]
         self.assertIn("security-events: write", codeql)
