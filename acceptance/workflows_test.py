@@ -157,13 +157,13 @@ class WorkflowTests(unittest.TestCase):
         return outputs
 
     def test_pr_classifier_selects_impacted_checks_and_fails_closed_to_everything(self):
-        flags = ("go", "maven", "python", "legal", "producer", "overlay", "e2e", "website")
+        flags = ("go", "maven", "dotnet", "python", "legal", "producer", "overlay", "e2e", "website")
         every = ["actions", "csharp", "go", "java-kotlin", "javascript-typescript", "python"]
         def expect(files, selected, languages=(), listed="true"):
             outputs = self.classify(files, listed)
             for flag in flags:
                 self.assertEqual("true" if flag in selected else "false", outputs[flag], (files, flag))
-            checks = any(flag in selected for flag in ("go", "maven", "python", "legal", "producer", "overlay"))
+            checks = any(flag in selected for flag in ("go", "maven", "dotnet", "python", "legal", "producer", "overlay"))
             self.assertEqual("true" if checks else "false", outputs["checks"], files)
             self.assertEqual(sorted(languages), outputs["codeql"], files)
             self.assertNotIn("e2e_languages", outputs)
@@ -183,12 +183,15 @@ class WorkflowTests(unittest.TestCase):
         expect(["pkg/runtime/x.go"], runtime, ["go"])
         expect(["go.sum", "docs/index.md"], runtime | {"website"}, ["go"])
         expect(["maven-plugin/src/main/java/A.java"], {"maven", "legal", "producer"}, ["java-kotlin"])
+        expect(["dotnet-tool/src/Brewlet.Tool/Program.cs"], {"dotnet"}, ["csharp"])
+        expect(["dotnet-tool/README.md", "docs/dotnet-tool.md"], {"dotnet", "website"})
         expect(["integration-tests/fixtures/python/app/main.py"], {"producer", "e2e"}, ["python"])
         expect(["integration-tests/fixtures/check.py"], {"producer", "e2e"}, ["python"])
         expect(["integration-tests/fixtures/runtimes/python.Dockerfile"], {"producer", "e2e"})
-        # Java feeds the Maven producer check; the other examples run only in the weekly language-e2e.yml.
+        # Java feeds the Maven producer check; Node and PHP run only in the weekly language-e2e.yml.
         expect(["integration-tests/fixtures/java/app/pom.xml"], {"producer"}, ["java-kotlin"])
-        expect(["integration-tests/fixtures/dotnet/App/Program.cs"], set(), ["csharp"])
+        # The .NET producer check publishes the .NET fixture.
+        expect(["integration-tests/fixtures/dotnet/App/Program.cs"], {"dotnet"}, ["csharp"])
         expect(["integration-tests/fixtures/node/src/main.mjs"], set(), ["javascript-typescript"])
         expect(["integration-tests/fixtures/php/src/main.php"], set())
         expect(["integration-tests/live-v2/harness.py"], {"python", "e2e"}, ["python"])

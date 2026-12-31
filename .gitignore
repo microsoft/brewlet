@@ -14,6 +14,8 @@
 /dist/
 /.vscode/settings.json
 /integration-tests/fixtures/dotnet/**/obj/
+/dotnet-tool/**/bin/
+/dotnet-tool/**/obj/
 /integration-tests/**/__pycache__/
 *.test
 .DS_Store

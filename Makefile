@@ -1,4 +1,4 @@
-.PHONY: test test-python test-dashboard build acceptance ledger site-build site-contract-check cheat-sheet-pdf notices go-notices maven-notices site-notices site-notices-check legal-check release-check release-candidate
+.PHONY: test test-python test-dashboard test-dotnet-tool dotnet-tool build acceptance ledger site-build site-contract-check cheat-sheet-pdf notices go-notices maven-notices site-notices site-notices-check legal-check release-check release-candidate
 
 SITE_PYTHON ?= python3
 
@@ -15,6 +15,13 @@ test-python:
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s acceptance -p '*_test.py' -v
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s integration-tests/live-v2 -p 'test_*.py' -v
 	python3 acceptance/check.py --structure-only
+
+# The sample build in the .NET tool tests runs against the CLI from this source.
+test-dotnet-tool: build
+	BREWLET_EXECUTABLE=$(CURDIR)/bin/brewlet dotnet test dotnet-tool/Brewlet.Tool.slnx
+
+dotnet-tool:
+	dotnet pack dotnet-tool/src/Brewlet.Tool/Brewlet.Tool.csproj --configuration Release --output dist/dotnet-tool
 
 build:
 	mkdir -p bin

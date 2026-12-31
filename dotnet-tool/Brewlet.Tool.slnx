@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/Brewlet.Tool/Brewlet.Tool.csproj" />
+  <Project Path="tests/Brewlet.Tool.Tests/Brewlet.Tool.Tests.csproj" />
+</Solution>

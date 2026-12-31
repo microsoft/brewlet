@@ -88,6 +88,17 @@ This sample deliberately moves one assembly into its own layer; do not split
 arbitrary publish directories blindly. For a real application, include every
 required native, configuration and content file.
 
+The optional [.NET tool](dotnet-tool.md) automates the layer split, the
+launch descriptor and the build below from the same publish output:
+
+```sh
+dotnet brewlet build registry.example.com/apps/dotnet-demo:v1 \
+  --publish-dir published --platform linux/arm64
+dotnet brewlet push registry.example.com/apps/dotnet-demo:v1
+```
+
+The manual steps follow.
+
 ## Write the launch descriptor
 
 Save as `launch.json`:

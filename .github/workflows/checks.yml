@@ -17,6 +17,10 @@ on:
         description: Maven plugin contracts
         type: boolean
         default: true
+      dotnet:
+        description: .NET tool tests, including a sample built with the checked CLI
+        type: boolean
+        default: true
       python:
         description: Offline safeguard and ledger structure checks
         type: boolean
@@ -43,7 +47,7 @@ permissions:
 
 jobs:
   contracts:
-    if: inputs.go || inputs.maven || inputs.python || inputs.legal
+    if: inputs.go || inputs.maven || inputs.dotnet || inputs.python || inputs.legal
     runs-on: ubuntu-24.04
     steps:
       - name: Require an immutable source
@@ -89,6 +93,13 @@ jobs:
       - name: Execute Maven contracts once and retain a public receipt
         if: inputs.maven || inputs.legal
         run: python3 acceptance/run_check.py maven
+      - if: inputs.dotnet
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          global-json-file: integration-tests/fixtures/dotnet/global.json
+      - name: .NET tool tests against the CLI built from this source
+        if: inputs.dotnet
+        run: make test-dotnet-tool
       - name: Offline safeguard and ledger structure checks
         if: inputs.python
         run: make test-python
