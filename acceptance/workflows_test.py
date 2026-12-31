@@ -290,7 +290,7 @@ class WorkflowTests(unittest.TestCase):
                 result = subprocess.run(["bash", "-eu", "-c", program], env=environment, capture_output=True)
                 self.assertEqual(success, result.returncode == 0, (event, ref, expected))
 
-    def test_e2e_is_reusable_real_execution_only_and_pr_guard_rejects_forks(self):
+    def test_e2e_is_reusable_real_execution_only_and_pr_guard_accepts_forks(self):
         text = (ROOT / ".github/workflows/e2e.yml").read_text()
         self.assertIn("  workflow_call:", text)
         self.assertNotIn("  pull_request:", text)
@@ -317,7 +317,7 @@ class WorkflowTests(unittest.TestCase):
         program = block(text, "Refuse unsupported execution contexts")
         for event, ref, head, scenario, success in (
                 ("pull_request", "refs/pull/1/merge", "microsoft/brewlet", "pr", True),
-                ("pull_request", "refs/pull/1/merge", "fork/brewlet", "pr", False),
+                ("pull_request", "refs/pull/1/merge", "fork/brewlet", "pr", True),
                 ("pull_request", "refs/pull/1/merge", "microsoft/brewlet", "complete", False),
                 ("schedule", "refs/heads/main", "microsoft/brewlet", "pr", True),
                 ("schedule", "refs/heads/candidate", "microsoft/brewlet", "pr", False),

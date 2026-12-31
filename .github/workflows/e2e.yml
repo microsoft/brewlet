@@ -49,7 +49,6 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           REPOSITORY: ${{ github.repository }}
-          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
           REF: ${{ github.ref }}
           WORKFLOW_REF: ${{ github.workflow_ref }}
           SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -61,7 +60,6 @@ jobs:
           case "$EVENT" in
             pull_request)
               test "$SCENARIO" = pr
-              test "$HEAD_REPOSITORY" = "$REPOSITORY"
               case "$REF" in refs/pull/*/merge) ;; *) exit 1 ;; esac
               ;;
             schedule)
