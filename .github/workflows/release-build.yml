@@ -52,6 +52,9 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
         with:
           version: v0.32.1
+      # make test and the candidate build run gradlew, which executes the committed wrapper JAR.
+      - name: Validate the Gradle wrapper
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
       - name: Ordinary correctness and current legal checks, not promotion
         env:
           PYTHONDONTWRITEBYTECODE: "1"
@@ -78,6 +81,7 @@ jobs:
             dist/candidate/*.tgz
             dist/candidate/*.jar
             dist/candidate/*.pom
+            dist/candidate/*.module
             dist/candidate/candidate.json
             dist/candidate/checksums.txt
             dist/candidate/sboms/*.json
@@ -174,9 +178,37 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python3 scripts/release.py smoke-maven
 
+  gradle-consumer:
+    needs: build
+    strategy:
+      matrix:
+        java: ["17", "21"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate the Gradle wrapper
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-candidate-${{ github.sha }}
+          path: dist/candidate
+      - name: Resolve the exact plugin through the plugins block and build with the archived CLI
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 scripts/release.py smoke-gradle
+
   validation:
     if: always()
-    needs: [build, native-cli, maven-consumer]
+    needs: [build, native-cli, maven-consumer, gradle-consumer]
     runs-on: ubuntu-24.04
     steps:
       - name: Require every artifact job to succeed
@@ -184,7 +216,9 @@ jobs:
           BUILD: ${{ needs.build.result }}
           NATIVE: ${{ needs.native-cli.result }}
           MAVEN: ${{ needs.maven-consumer.result }}
+          GRADLE: ${{ needs.gradle-consumer.result }}
         run: |
           test "$BUILD" = success
           test "$NATIVE" = success
           test "$MAVEN" = success
+          test "$GRADLE" = success

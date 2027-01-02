@@ -19,6 +19,9 @@ public abstract class BrewletExtension {
     /** Main class for the generated descriptor; defaults to the JAR's {@code Main-Class}. */
     public abstract Property<String> getMainClass();
 
+    /** Root module of a JPMS application; packages libraries on the module path instead of the classpath. */
+    public abstract Property<String> getModule();
+
     /** Authoritative version-1 launch descriptor; overrides {@code mainClass} and {@code process}. */
     public abstract RegularFileProperty getLaunch();
 

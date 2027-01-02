@@ -28,6 +28,8 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
                      r"(?:-(?:alpha|beta|rc)\.(?:0|[1-9][0-9]*))?")
 NS = {"m": "http://maven.apache.org/POM/4.0.0"}
+JARS = (".jar", "-sources.jar", "-javadoc.jar")
+GRADLEW = (ROOT / "gradle-plugin/gradlew", "--no-daemon", "-q", "-p")
 
 
 def require(value, message):
@@ -84,6 +86,16 @@ def policy(root=ROOT):
     for field, expected in {**{k: config["maven"][k] for k in ("groupId", "artifactId")},
                             "version": config["version"]}.items():
         require(pom.findtext("m:" + field, namespaces=NS) == expected, "Maven identity drift: " + field)
+    gradle = config["gradle"]
+    require(gradle == {"groupId": "sh.brewlet", "artifactId": "brewlet-gradle-plugin", "pluginId": "sh.brewlet",
+                       "minimumJava": 17}, "unexpected Gradle support coordinates")
+    script = (root / "gradle-plugin/build.gradle.kts").read_text()
+    settings = (root / "gradle-plugin/settings.gradle.kts").read_text()
+    for field, text, line in (("group", script, f'group = "{gradle["groupId"]}"'),
+                              ("version", script, f'version = "{config["version"]}"'),
+                              ("plugin", script, f'id = "{gradle["pluginId"]}"'),
+                              ("artifact", settings, f'rootProject.name = "{gradle["artifactId"]}"')):
+        require([row.strip() for row in text.splitlines()].count(line) == 1, "Gradle identity drift: " + field)
     chart = (root / "kubernetes/charts/brewlet/Chart.yaml").read_text()
     for field in ("version", "appVersion"):
         require(re.search(r"^" + field + ": " + re.escape(config["version"]) + "$", chart, re.M),
@@ -178,18 +190,24 @@ def build_maven(output, config):
     smoke_maven(output, config)
 
 
-def smoke_maven(output, config):
+def native_cli(output, config, directory):
+    """Extract the candidate's own CLI for a plugin consumer, never a rebuild."""
     import platform
     system = {"Linux": "linux", "Darwin": "darwin"}.get(platform.system())
     arch = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine())
-    require(system and arch, "unsupported Maven consumer platform")
+    require(system and arch, "unsupported plugin consumer platform")
+    executable = Path(directory) / "brewlet"
+    data = members(output / f"brewlet_{config['version']}_{system}_{arch}.tar.gz")
+    executable.write_bytes(data["brewlet"][0])
+    executable.chmod(0o755)
+    return executable
+
+
+def smoke_maven(output, config):
     base = "brewlet-maven-plugin-" + config["version"]
     # Separate local repository and consumer POM: never target/classes or a source rebuild.
     with tempfile.TemporaryDirectory() as temp:
-        executable = Path(temp) / "brewlet"
-        data = members(output / f"brewlet_{config['version']}_{system}_{arch}.tar.gz")
-        executable.write_bytes(data["brewlet"][0])
-        executable.chmod(0o755)
+        executable = native_cli(output, config, temp)
         pom = Path(temp) / "pom.xml"
         pom.write_text('<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>'
                        '<groupId>release.smoke</groupId><artifactId>consumer</artifactId>'
@@ -205,6 +223,61 @@ def smoke_maven(output, config):
              "-Dbrewlet.executable=" + str(executable)])
         result = read_json(Path(temp) / "result.json")
         require(result and all(row["passed"] is True for row in result), "Maven consumer conformance failed")
+
+
+def gradle_files(config):
+    """Candidate file name to Maven repository directory, for the plugin and its plugins-block marker."""
+    gradle, version = config["gradle"], config["version"]
+    marker = gradle["pluginId"] + ".gradle.plugin"
+    plugin = f"{gradle['groupId'].replace('.', '/')}/{gradle['artifactId']}/{version}"
+    files = {f"{gradle['artifactId']}-{version}{suffix}": plugin for suffix in (*JARS, ".pom", ".module")}
+    files[f"{marker}-{version}.pom"] = f"{gradle['pluginId'].replace('.', '/')}/{marker}/{version}"
+    return files
+
+
+def build_gradle(output, config):
+    with tempfile.TemporaryDirectory() as temp:
+        run([*GRADLEW, "gradle-plugin", "clean", "publishToMavenLocal", "-Dmaven.repo.local=" + temp])
+        for name, directory in gradle_files(config).items():
+            shutil.copyfile(Path(temp) / directory / name, output / name)
+    smoke_gradle(output, config)
+
+
+def smoke_gradle(output, config):
+    """Resolve the candidate's files through the plugins block from a project without the plugin's source."""
+    with tempfile.TemporaryDirectory() as temp:
+        temp = Path(temp).resolve()
+        for name, directory in gradle_files(config).items():
+            (temp / "repository" / directory).mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(output / name, temp / "repository" / directory / name)
+        executable = native_cli(output, config, temp)
+        project = temp / "consumer"
+        source = project / "src/main/java/release/smoke/Main.java"
+        source.parent.mkdir(parents=True)
+        source.write_text("package release.smoke;\n\npublic final class Main {\n"
+                          "    public static void main(String[] args) {}\n}\n")
+        (project / "settings.gradle.kts").write_text(
+            f'pluginManagement {{ repositories {{ maven {{ url = uri("{(temp / "repository").as_uri()}") }} }} }}\n'
+            'rootProject.name = "consumer"\n')
+        (project / "build.gradle.kts").write_text(f"""plugins {{
+    java
+    id("{config['gradle']['pluginId']}") version "{config['version']}"
+}}
+
+brewlet {{
+    executable = "{executable}"
+    image = "release.test/consumer:smoke"
+    platforms = listOf("linux/amd64", "linux/arm64")
+    mainClass = "release.smoke.Main"
+}}
+""")
+        run([*GRADLEW, project, "brewletBuild"])
+        image = json.loads(run([executable, "inspect", "release.test/consumer:smoke", "--store",
+                                project / "build/brewlet/oci", "-o", "json"]))
+        require([(row["platform"]["os"], row["platform"]["architecture"], row["launch"]["process"]["args"])
+                 for row in image["platforms"]] ==
+                [("linux", arch, ["--class-path", "/app/app.jar:/app/lib/*", "release.smoke.Main"])
+                 for arch in ("amd64", "arm64")], "Gradle consumer build failed")
 
 
 def read_blob(layout, descriptor):
@@ -327,7 +400,38 @@ def expected_files(config):
     files = {f"brewlet_{version}_{target.replace('/', '_')}.tar.gz" for target in config["cliTargets"]}
     files |= {base + suffix for suffix in (".jar", ".pom", "-sources.jar", "-javadoc.jar")}
     files.add(f"brewlet-{version}.tgz")
-    return files
+    return files | set(gradle_files(config))
+
+
+def validate_gradle(output, config):
+    gradle, version = config["gradle"], config["version"]
+    base = f"{gradle['artifactId']}-{version}"
+    plugin = (gradle["groupId"], gradle["artifactId"], version)
+    def coordinates(element):
+        return tuple(element.findtext("m:" + field, namespaces=NS) for field in ("groupId", "artifactId", "version"))
+    pom = ET.fromstring((output / (base + ".pom")).read_bytes())
+    require(coordinates(pom) == plugin, "packaged Gradle identity drift")
+    # NOTICE.txt and the SBOM rely on the plugin having no runtime dependencies.
+    require(pom.find("m:dependencies", NS) is None, "unexpected Gradle plugin runtime dependency")
+    marker = gradle["pluginId"] + ".gradle.plugin"
+    pom = ET.fromstring((output / f"{marker}-{version}.pom").read_bytes())
+    require(coordinates(pom) == (gradle["pluginId"], marker, version)
+            and [coordinates(row) for row in pom.findall("m:dependencies/m:dependency", NS)] == [plugin],
+            "Gradle plugin marker does not resolve the packaged plugin")
+    metadata = read_json(output / (base + ".module"))
+    require(tuple(metadata["component"][field] for field in ("group", "module", "version")) == plugin,
+            "Gradle module metadata identity drift")
+    require({file["name"]: file["sha256"] for variant in metadata["variants"] for file in variant["files"]}
+            == {base + suffix: sha((output / (base + suffix)).read_bytes()) for suffix in JARS},
+            "Gradle module metadata does not describe the packaged JARs")
+    for suffix in JARS:
+        with zipfile.ZipFile(output / (base + suffix)) as jar:
+            require(len(jar.namelist()) == len(set(jar.namelist())), "duplicate JAR entry")
+            for name, source in (("LICENSE.txt", "LICENSE.txt"), ("NOTICE.txt", "gradle-plugin/NOTICE.txt")):
+                require(jar.read("META-INF/" + name) == (ROOT / source).read_bytes(), "Gradle JAR mismatch: " + name)
+            if suffix == ".jar":
+                require(jar.read(f"META-INF/gradle-plugins/{gradle['pluginId']}.properties").strip(),
+                        "empty Gradle plugin descriptor")
 
 
 def validate_payloads(output, config):
@@ -352,6 +456,7 @@ def validate_payloads(output, config):
             if suffix == ".jar":
                 plugin = ET.fromstring(jar.read("META-INF/maven/plugin.xml"))
                 require(plugin.findtext("version") == config["version"], "plugin descriptor identity drift")
+    validate_gradle(output, config)
     chart = output / f"brewlet-{config['version']}.tgz"
     contents = members(chart)
     require(contents["brewlet/LICENSE.txt"][0] == (ROOT / "LICENSE.txt").read_bytes(), "chart license mismatch")
@@ -381,6 +486,8 @@ def inventory(output, config, identity):
             "files": {name: {"sha256": sha((output / name).read_bytes()), "size": (output / name).stat().st_size}
                       for name in sorted(files)},
             "tools": {"go": GO, "maven": run(["mvn", "-v"]).splitlines()[0],
+                      "gradle": re.search(r"gradle-([0-9.]+)-bin\.zip", (
+                          ROOT / "gradle-plugin/gradle/wrapper/gradle-wrapper.properties").read_text())[1],
                       "helm": run(["helm", "version", "--short"]).strip(), "syft": SYFT}}
 
 
@@ -435,6 +542,8 @@ def build(output, selection, target):
             build_cli(output, item, config, identity)
     if selection in ("all", "maven"):
         build_maven(output, config)
+    if selection in ("all", "gradle"):
+        build_gradle(output, config)
     if selection in ("all", "images"):
         build_images(output, config, identity)
     if selection in ("all", "chart"):
@@ -461,9 +570,9 @@ def reproduce(output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("identity", "channel", "build", "verify", "smoke-cli",
-                                            "smoke-maven", "reproduce"))
+                                            "smoke-maven", "smoke-gradle", "reproduce"))
     parser.add_argument("--output", type=Path, default=ROOT / "dist/candidate")
-    parser.add_argument("--only", choices=("all", "cli", "maven", "images", "chart", "seal"), default="all")
+    parser.add_argument("--only", choices=("all", "cli", "maven", "gradle", "images", "chart", "seal"), default="all")
     parser.add_argument("--target")
     args = parser.parse_args()
     output = args.output.resolve()
@@ -480,6 +589,9 @@ def main():
     elif args.command == "smoke-maven":
         validate_inventory(output, policy())
         smoke_maven(output, policy())
+    elif args.command == "smoke-gradle":
+        validate_inventory(output, policy())
+        smoke_gradle(output, policy())
     elif args.command == "reproduce":
         reproduce(output)
     else:

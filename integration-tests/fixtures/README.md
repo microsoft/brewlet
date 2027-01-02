@@ -29,13 +29,14 @@ python3 integration-tests/fixtures/check.py --brewlet ./bin/brewlet --languages 
 ```
 
 `--languages` takes a comma-separated selection of `python`, `java`, `node`,
-`dotnet` and `php` (default `python`). The Maven producer checks always run.
+`dotnet` and `php` (default `python`). The Maven and Gradle producer
+checks always run.
 The harness builds and runs the selected fixtures on the **host**, packages each twice,
 checks deterministic OCI targets and layer deduplication across declared
-platforms, and packages Java again through Maven with its resolved libraries
+platforms, and packages Java again through Maven and Gradle with its resolved libraries
 and application JAR in ordinary app layers.
-Shared raw launch/ID/platform fixtures also pass through the actual Maven
-adapter. It retains invocation-unique
+Shared raw launch/platform fixtures also pass through the actual Maven and
+Gradle adapters. It retains invocation-unique
 temporary work and `result.json`. For fixture-only development:
 
 ```sh

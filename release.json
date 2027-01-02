@@ -17,6 +17,12 @@
     "artifactId": "brewlet-maven-plugin",
     "minimumJava": 17
   },
+  "gradle": {
+    "groupId": "sh.brewlet",
+    "artifactId": "brewlet-gradle-plugin",
+    "pluginId": "sh.brewlet",
+    "minimumJava": 17
+  },
   "publicationPolicy": {
     "legalApproval": null,
     "mavenSigningFingerprint": "2FF61160B931430B78AEB59551E003AB27AE3E0F",

@@ -1,4 +1,4 @@
-"""Verify generated notices and the actual Maven JAR's packaged legal resources."""
+"""Verify generated notices and the actual Maven and Gradle JARs' packaged legal resources."""
 
 from pathlib import Path
 import json
@@ -23,6 +23,10 @@ def main():
             raise ValueError("packaged Maven LICENSE differs from Brewlet license")
         if jar.read("META-INF/NOTICE.txt").decode() != expected:
             raise ValueError("packaged Maven NOTICE differs from resolved runtime dependencies")
+    with zipfile.ZipFile(ROOT / f"gradle-plugin/build/libs/brewlet-gradle-plugin-{version}.jar") as jar:
+        for name, source in (("LICENSE.txt", ROOT / "LICENSE.txt"), ("NOTICE.txt", ROOT / "gradle-plugin/NOTICE.txt")):
+            if jar.read("META-INF/" + name) != source.read_bytes():
+                raise ValueError("packaged Gradle " + name + " differs from " + str(source.relative_to(ROOT)))
     for architecture in ("amd64", "arm64"):
         for component in ("cli", "control", "admission", "dashboard", "worker"):
             path = ROOT / "bin/notices" / f"{component}-{architecture}.txt"
@@ -30,7 +34,7 @@ def main():
                 raise ValueError("missing generated Go notice: " + str(path))
             if f"Target: linux/{architecture}\n" not in path.read_text():
                 raise ValueError("wrong notice target: " + str(path))
-    print("Go target notices and Maven legal resources verified")
+    print("Go target notices and Maven and Gradle legal resources verified")
 
 
 if __name__ == "__main__":

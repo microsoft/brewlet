@@ -27,7 +27,8 @@ head, 3000 or more files, an empty list, unknown paths, and changes to `pr.yml`,
 everything. Documentation-only changes run at most the website build; runtime
 source selects Go, legal, producer, kernel and E2E checks; CodeQL analyzes only
 the languages of the changed files. PR E2E always uses only the Python fixture.
-Java fixture changes run the producer check (the Maven producer packages it);
+Java fixture changes run the producer check (the Maven and Gradle producers
+package it);
 Node.js, .NET and PHP fixture changes are covered by the weekly
 `language-e2e.yml` workflow, which can also be dispatched on the PR branch.
 Fork PRs cannot enter the trusted privileged runner: a maintainer must explicitly

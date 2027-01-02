@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -18,6 +19,13 @@ class ProducerTests(unittest.TestCase):
         for name, architecture in (("unknown", "amd64"), ("registry", "unknown")):
             with self.assertRaises(ValueError):
                 producer_check.command(name, architecture)
+
+    def test_gradle_registry_scenario_fails_clearly_when_the_registry_is_not_loopback(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration-tests"))
+        import registry
+        registry.require_loopback("127.0.0.1")
+        with self.assertRaisesRegex(RuntimeError, "host.docker.internal.*loopback"):
+            registry.require_loopback("host.docker.internal")
 
     def test_cross_built_producer_is_rejected_before_execution(self):
         with patch("sys.argv", ["producer_check.py", "registry"]), \

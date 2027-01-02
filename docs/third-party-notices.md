@@ -17,6 +17,7 @@ describes the current release outputs.
 | `ghcr.io/microsoft/brewlet-dashboard` | `/LICENSE.txt` and `/NOTICE.txt`, covering the embedded CLI; browser assets are first-party and require no CDN dependencies. |
 | Helm chart `oci://ghcr.io/microsoft/charts/brewlet` | `LICENSE.txt` and `NOTICE.txt` in the chart package. |
 | Maven plugin `sh.brewlet:brewlet-maven-plugin` | `META-INF/LICENSE.txt` and `META-INF/NOTICE.txt` in the binary, sources and Javadoc JARs. |
+| Gradle plugin `sh.brewlet:brewlet-gradle-plugin` | `META-INF/LICENSE.txt` and `META-INF/NOTICE.txt` in the binary, sources and Javadoc JARs. |
 | Website | [`NOTICE.txt`](https://brewlet.sh/NOTICE.txt) for the browser and documentation dependencies. |
 
 Container images also keep their base image's license material in its original
@@ -38,6 +39,9 @@ tar -xzf brewlet_VERSION_linux_amd64.tar.gz NOTICE.txt LICENSE.txt
   classpath, using each JAR's own license and notice resources. Provided Maven
   APIs, annotations and test-only dependencies are not redistributed and are
   not listed. Missing JAR license text fails packaging.
+- **Gradle plugin:** the plugin has no runtime dependencies, so its notice is the
+  checked-in `gradle-plugin/NOTICE.txt`. Release validation fails if the
+  published POM declares a dependency.
 - **Website:** notices come from the locked browser and documentation
   dependencies, including transitive packages, plus small checked-in
   supplements for attribution missing from npm packages.
@@ -64,7 +68,8 @@ Use `make go-notices`, `make maven-notices` or `make site-notices` to update a
 single surface. Only `site/NOTICE.txt` is checked in; commit it together with
 the dependency change.
 
-`make legal-check` generates every Go notice set and checks them, and
+`make legal-check` generates every Go notice set, packages the Gradle plugin and
+checks them together with the packaged Maven plugin, and
 `make site-notices-check SITE_PYTHON=site/.venv/bin/python` fails on a stale
 website notice without rewriting it. Both run in CI. When upgrading the
 documentation theme, also review its bundled browser dependencies and update

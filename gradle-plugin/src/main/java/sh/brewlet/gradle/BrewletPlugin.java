@@ -27,6 +27,7 @@ public final class BrewletPlugin implements Plugin<Project> {
             task.getImage().set(brewlet.getImage());
             task.getPlatforms().set(brewlet.getPlatforms());
             task.getMainClass().set(brewlet.getMainClass());
+            task.getModule().set(brewlet.getModule());
             task.getLaunch().set(brewlet.getLaunch());
             task.getExecutable().set(executable(project, brewlet));
             task.getVerbose().set(brewlet.getVerbose());

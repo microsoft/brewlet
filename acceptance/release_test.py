@@ -18,6 +18,36 @@ from scripts import publish_release as p
 from scripts import release_tools as tools
 
 
+def gradle_payload(output, config, fault=None):
+    """Synthetic Gradle publication with the files and metadata that the real build writes."""
+    version, base = config["version"], "brewlet-gradle-plugin-" + config["version"]
+    def pom(group, artifact, dependencies=""):
+        return ('<project xmlns="http://maven.apache.org/POM/4.0.0">'
+                f"<groupId>{group}</groupId><artifactId>{artifact}</artifactId><version>{version}</version>"
+                f"{dependencies}</project>")
+    def depends(artifact):
+        return ("<dependencies><dependency><groupId>sh.brewlet</groupId>"
+                f"<artifactId>{artifact}</artifactId><version>{version}</version></dependency></dependencies>")
+    for suffix in (".jar", "-sources.jar", "-javadoc.jar"):
+        with zipfile.ZipFile(output / (base + suffix), "w") as jar:
+            jar.writestr("META-INF/LICENSE.txt", b"other" if fault == "license" else
+                         (r.ROOT / "LICENSE.txt").read_bytes())
+            if fault != "notice" or suffix != "-sources.jar":
+                jar.writestr("META-INF/NOTICE.txt", (r.ROOT / "gradle-plugin/NOTICE.txt").read_bytes())
+            if suffix == ".jar" and fault != "descriptor":
+                jar.writestr("META-INF/gradle-plugins/sh.brewlet.properties",
+                             "implementation-class=sh.brewlet.gradle.BrewletPlugin\n")
+    (output / (base + ".pom")).write_text(pom("sh.brewlet", "other" if fault == "coordinates" else
+        "brewlet-gradle-plugin", depends("library") if fault == "dependency" else ""))
+    (output / f"sh.brewlet.gradle.plugin-{version}.pom").write_text(
+        pom("sh.brewlet", "sh.brewlet.gradle.plugin", depends("other" if fault == "marker" else "brewlet-gradle-plugin")))
+    files = [{"name": base + suffix, "sha256": "0" * 64 if fault == "metadata" else
+              r.sha((output / (base + suffix)).read_bytes())} for suffix in (".jar", "-sources.jar", "-javadoc.jar")]
+    (output / (base + ".module")).write_text(json.dumps({
+        "component": {"group": "sh.brewlet", "module": "brewlet-gradle-plugin", "version": version},
+        "variants": [{"files": [file]} for file in files]}))
+
+
 class IdentityTests(unittest.TestCase):
     def test_current_coordinates_and_metadata_agree(self):
         config = r.policy()
@@ -56,15 +86,39 @@ class IdentityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             r.is_prerelease("v0.8.0")
 
-    def test_mismatched_pom_or_chart_fails(self):
+    def identity_root(self, temp):
+        root = Path(temp)
+        for name in ("release.json", "maven-plugin/pom.xml", "gradle-plugin/build.gradle.kts",
+                     "gradle-plugin/settings.gradle.kts", "kubernetes/charts/brewlet/Chart.yaml",
+                     "kubernetes/charts/brewlet/values.yaml"):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes((r.ROOT / name).read_bytes())
+        return root
+
+    def test_gradle_coordinates_are_protected(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            (root / "maven-plugin").mkdir()
-            (root / "kubernetes/charts/brewlet").mkdir(parents=True)
-            for name in ("release.json", "maven-plugin/pom.xml", "kubernetes/charts/brewlet/Chart.yaml",
-                         "kubernetes/charts/brewlet/values.yaml"):
-                (root / name).write_bytes((r.ROOT / name).read_bytes())
-            for name in ("maven-plugin/pom.xml", "kubernetes/charts/brewlet/Chart.yaml"):
+            root = self.identity_root(temp)
+            self.assertEqual({"groupId": "sh.brewlet", "artifactId": "brewlet-gradle-plugin",
+                              "pluginId": "sh.brewlet", "minimumJava": 17}, r.policy(root)["gradle"])
+            for name, old, new, message in (
+                    ("release.json", "brewlet-gradle-plugin", "other-plugin", "unexpected Gradle"),
+                    ("release.json", '"pluginId": "sh.brewlet"', '"pluginId": "other"', "unexpected Gradle"),
+                    ("gradle-plugin/build.gradle.kts", 'group = "sh.brewlet"', 'group = "other"', "Gradle identity drift: group"),
+                    ("gradle-plugin/build.gradle.kts", 'id = "sh.brewlet"', 'id = "other"', "Gradle identity drift: plugin"),
+                    ("gradle-plugin/settings.gradle.kts", "brewlet-gradle-plugin", "other", "Gradle identity drift: artifact")):
+                path = root / name
+                original = path.read_text()
+                self.assertEqual(1, original.count(old), old)
+                path.write_text(original.replace(old, new))
+                with self.subTest(name=name, new=new), self.assertRaisesRegex(ValueError, message):
+                    r.policy(root)
+                path.write_text(original)
+
+    def test_mismatched_pom_gradle_build_or_chart_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.identity_root(temp)
+            for name in ("maven-plugin/pom.xml", "gradle-plugin/build.gradle.kts",
+                         "kubernetes/charts/brewlet/Chart.yaml"):
                 path = root / name
                 original = path.read_text()
                 path.write_text(original.replace(r.policy()["version"], r.policy()["version"] + "-SNAPSHOT"))
@@ -106,9 +160,23 @@ class PackagingTests(unittest.TestCase):
 
     def test_exact_payload_set_includes_every_distribution(self):
         names = r.expected_files(r.policy())
-        self.assertEqual(9, len(names))
+        self.assertEqual(15, len(names))
+        for suffix in (".jar", "-sources.jar", "-javadoc.jar", ".pom", ".module"):
+            self.assertIn("brewlet-gradle-plugin-0.14.6" + suffix, names)
+        self.assertIn("sh.brewlet.gradle.plugin-0.14.6.pom", names)
         self.assertIn("brewlet-0.14.6.tgz", names)
         self.assertIn("brewlet-maven-plugin-0.14.6-javadoc.jar", names)
+
+    def test_gradle_payload_identity_legal_files_and_metadata_are_checked(self):
+        config = r.policy()
+        for fault in (None, "license", "notice", "descriptor", "coordinates", "dependency", "marker", "metadata"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
+                gradle_payload(Path(temp), config, fault)
+                if fault:
+                    with self.assertRaises((ValueError, KeyError)):
+                        r.validate_gradle(Path(temp), config)
+                else:
+                    r.validate_gradle(Path(temp), config)
 
     def test_packaged_chart_profile_renders_with_current_schema(self):
         if not shutil.which("helm"):
@@ -141,6 +209,7 @@ class PackagingTests(unittest.TestCase):
                     if suffix == ".jar":
                         jar.writestr("META-INF/maven/plugin.xml",
                                      f'<plugin><version>{config["version"]}</version></plugin>')
+            gradle_payload(output, config)
             with patch.object(r, "image_identity", return_value={"digest": digest}):
                 r.validate_payloads(output, config)
 
@@ -153,6 +222,23 @@ class AssuranceTests(unittest.TestCase):
         self.assertEqual("a" * 64, value["packages"][-1]["checksums"][0]["checksumValue"])
         self.assertIn({"spdxElementId": "SPDXRef-BrewletReleaseSubject", "relationshipType": "CONTAINS",
                        "relatedSpdxElement": "SPDXRef-runtime"}, value["relationships"])
+
+    def test_only_the_maven_plugin_sbom_includes_maven_dependencies(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, scan = Path(temp) / "root", Path(temp) / "scan"
+            (root / "maven-plugin/target").mkdir(parents=True)
+            scan.mkdir()
+            dependency = root / "jackson-databind.jar"
+            dependency.write_bytes(b"dependency")
+            (root / "maven-plugin/target/runtime-classpath.txt").write_text(str(dependency))
+            gradle, maven = "brewlet-gradle-plugin-1.2.3.jar", "brewlet-maven-plugin-1.2.3.jar"
+            for name in (gradle, maven):
+                (root / name).write_bytes(b"plugin")
+            with patch.object(a, "ROOT", root):
+                self.assertEqual("file:" + str(root / gradle), a.scan_source(root / gradle, scan))
+                self.assertEqual([], list(scan.iterdir()))
+                self.assertEqual("dir:" + str(scan), a.scan_source(root / maven, scan))
+                self.assertEqual({maven, dependency.name}, {path.name for path in scan.iterdir()})
 
     def test_verification_pins_repository_workflow_and_immutable_source(self):
         with patch.object(a, "run") as command:

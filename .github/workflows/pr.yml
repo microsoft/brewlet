@@ -91,12 +91,14 @@ jobs:
                 release.json) python=true legal=true ;;
                 LICENSE.txt|NOTICE.txt) legal=true python=true website=true ;;
                 *.md) ;;
-                go.mod|go.sum|*.go|cmd/*|pkg/*|shim/*|kubernetes/*|provisioner/*|conformance/*|architecture/*) runtime ;;
+                go.mod|go.sum|*.go|cmd/*|pkg/*|shim/*|kubernetes/*|provisioner/*|architecture/*) runtime ;;
+                # Both plugins' unit tests read the shared conformance suite.
+                conformance/*) runtime; gradle=true ;;
                 examples/*) runtime; python=true ;;
                 maven-plugin/*) maven=true legal=true producer=true ;;
-                gradle-plugin/*) gradle=true ;;
+                gradle-plugin/*) gradle=true legal=true producer=true ;;
                 integration-tests/fixtures/python/*) producer=true e2e=true ;;
-                # The Maven producer check packages the Java fixture.
+                # The Maven and Gradle producer checks package the Java fixture.
                 integration-tests/fixtures/java/*) producer=true ;;
                 # Example fixtures run in the weekly language example workflow, not PR validation.
                 integration-tests/fixtures/node/*|integration-tests/fixtures/dotnet/*|integration-tests/fixtures/php/*) ;;
@@ -115,7 +117,7 @@ jobs:
               esac
             done < "$FILES"
           fi
-          # make legal-check inspects the packaged Maven plugin JAR.
+          # make legal-check inspects the packaged Maven plugin JAR, and packages the Gradle one itself.
           if test "$legal" = true; then maven=true; fi
           if test "$everything" = true; then
             go=true maven=true gradle=true python=true legal=true producer=true overlay=true e2e=true website=true

@@ -1,0 +1,6 @@
+Brewlet Gradle plugin third-party notices
+
+The plugin has no runtime dependencies, and its binary and sources JARs
+redistribute no third-party software. Gradle supplies its own API at run time.
+The Javadoc JAR includes the JDK's documentation assets, such as jQuery and
+the DejaVu fonts, with their licenses in its legal directory.

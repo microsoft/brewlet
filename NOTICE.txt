@@ -36,6 +36,11 @@ Maven plugin
     META-INF/LICENSE.txt. Provided and test dependencies are excluded.
     Legal resources are generated in target/classes, not checked-in snapshots.
 
+Gradle plugin
+    gradle-plugin/build.gradle.kts packages gradle-plugin/NOTICE.txt and
+    Brewlet's license as META-INF/NOTICE.txt and META-INF/LICENSE.txt. The
+    plugin has no runtime dependencies to redistribute.
+
 Static website/documentation preview
     site/scripts/generate-notice.py regenerates site/NOTICE.txt from the pinned
     browser dependencies in site/notices/package-lock.json and the installed

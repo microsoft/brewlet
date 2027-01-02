@@ -182,15 +182,16 @@ class WorkflowTests(unittest.TestCase):
         expect([".github/workflows/release.yml"], {"go", "python"}, ["actions"])
         expect(["pkg/runtime/x.go"], runtime, ["go"])
         expect(["go.sum", "docs/index.md"], runtime | {"website"}, ["go"])
+        expect(["conformance/artifact-v1.json"], runtime | {"gradle"})
         expect(["maven-plugin/src/main/java/A.java"], {"maven", "legal", "producer"}, ["java-kotlin"])
-        expect(["gradle-plugin/src/main/java/A.java"], {"gradle"}, ["java-kotlin"])
-        expect(["gradle-plugin/build.gradle.kts"], {"gradle"}, ["java-kotlin"])
-        expect(["gradle-plugin/gradle/wrapper/gradle-wrapper.properties"], {"gradle"})
+        expect(["gradle-plugin/src/main/java/A.java"], {"gradle", "producer", "legal", "maven"}, ["java-kotlin"])
+        expect(["gradle-plugin/build.gradle.kts"], {"gradle", "producer", "legal", "maven"}, ["java-kotlin"])
+        expect(["gradle-plugin/gradle/wrapper/gradle-wrapper.properties"], {"gradle", "producer", "legal", "maven"})
         expect(["docs/gradle-plugin.md"], {"website"})
         expect(["integration-tests/fixtures/python/app/main.py"], {"producer", "e2e"}, ["python"])
         expect(["integration-tests/fixtures/check.py"], {"producer", "e2e"}, ["python"])
         expect(["integration-tests/fixtures/runtimes/python.Dockerfile"], {"producer", "e2e"})
-        # Java feeds the Maven producer check; the other examples run only in the weekly language-e2e.yml.
+        # Java feeds the Maven and Gradle producer checks; the other examples run only in the weekly language-e2e.yml.
         expect(["integration-tests/fixtures/java/app/pom.xml"], {"producer"}, ["java-kotlin"])
         expect(["integration-tests/fixtures/dotnet/App/Program.cs"], set(), ["csharp"])
         expect(["integration-tests/fixtures/node/src/main.mjs"], set(), ["javascript-typescript"])
@@ -235,9 +236,25 @@ class WorkflowTests(unittest.TestCase):
         checks = (ROOT / ".github/workflows/checks.yml").read_text()
         contracts = checks.split("\n  contracts:", 1)[1].split("\n  producer-integration:", 1)[0]
         validation = contracts.split("Validate the Gradle wrapper", 1)[1].split("      - name:", 1)[0]
-        self.assertIn("if: inputs.gradle", validation)
+        # make legal-check also runs gradlew, to package the JAR it inspects.
+        self.assertIn("if: inputs.gradle || inputs.legal", validation)
+        self.assertLess(contracts.index("Validate the Gradle wrapper"), contracts.index("make legal-check"))
         self.assertRegex(validation, r"uses: gradle/actions/wrapper-validation@[0-9a-f]{40}\n")
         self.assertLess(contracts.index("Validate the Gradle wrapper"), contracts.index("run_check.py gradle"))
+
+    def test_gradle_wrapper_is_validated_before_the_producer_checks_run_it(self):
+        checks = (ROOT / ".github/workflows/checks.yml").read_text()
+        producer = checks.split("\n  producer-integration:", 1)[1].split("\n  linux-overlay-contract:", 1)[0]
+        validation = producer.split("Validate the Gradle wrapper", 1)[1].split("      - name:", 1)[0]
+        self.assertNotIn("if:", validation)
+        self.assertRegex(validation, r"uses: gradle/actions/wrapper-validation@[0-9a-f]{40}\n")
+        for check in ("fixtures", "registry"):
+            self.assertLess(producer.index("Validate the Gradle wrapper"), producer.index("run_check.py " + check))
+
+    def test_release_build_validates_the_gradle_wrapper_before_running_it(self):
+        build = (ROOT / ".github/workflows/release-build.yml").read_text().split("\n  native-cli:", 1)[0]
+        self.assertRegex(build, r"uses: gradle/actions/wrapper-validation@[0-9a-f]{40}\n")
+        self.assertLess(build.index("wrapper-validation@"), build.index("make test legal-check"))
 
     def test_go_jobs_restore_per_job_caches_that_release_gate_tests_refreshes(self):
         text = (ROOT / ".github/workflows/checks.yml").read_text()

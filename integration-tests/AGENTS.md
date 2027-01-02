@@ -20,11 +20,15 @@ obligations and evidence rules live in [`acceptance/`](../acceptance/README.md).
   runtime catalog with Python, Java and Node; Eager/OnDemand placement; ABI
   mismatches; and restart authorization. See
   [report and reproduction](../docs/image-volumes.md).
-- `registry.py` — real registry delivery checks.
+- `registry.py` — real registry delivery checks with the generic CLI and the
+  Gradle plugin.
 - `admission.py` — real API-server admission checks; not node execution.
 - `linux-cli.sh` — sandboxed Linux CLI wrapper used by the fixture and registry
   checks for cross-architecture evidence.
 - `maven_conformance.py` — Maven producer conformance used by `fixtures/check.py`.
+- `gradle_conformance.py` — Gradle producer conformance used by
+  `fixtures/check.py`. It runs the plugin from the checkout through its own
+  wrapper, with a private Gradle home; `registry.py` reuses that runner.
 
 ## Running
 

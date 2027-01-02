@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -53,6 +54,25 @@ def spdx_subject(document, name, digest, timestamp):
     return document
 
 
+def scan_source(path, directory):
+    """Syft source for a file payload; only the Maven plugin needs its separate runtime dependencies."""
+    if path.name.startswith("brewlet_"):
+        binary = directory / "brewlet"
+        binary.write_bytes(members(path)["brewlet"][0])
+        return "file:" + str(binary)
+    if (path.name.startswith("brewlet-maven-plugin-") and path.suffix == ".jar"
+            and not path.name.endswith(("-sources.jar", "-javadoc.jar"))):
+        # Maven runtime dependencies are not shaded into the plugin JAR.
+        shutil.copyfile(path, directory / path.name)
+        classpath = (ROOT / "maven-plugin/target/runtime-classpath.txt").read_text().strip()
+        for dependency in classpath.split(os.pathsep):
+            item = Path(dependency)
+            require(item.is_file(), "resolved Maven SBOM dependency missing")
+            shutil.copyfile(item, directory / item.name)
+        return "dir:" + str(directory)
+    return "file:" + str(path)
+
+
 def sboms(output):
     config = policy()
     document = validate_inventory(output, config)
@@ -66,24 +86,7 @@ def sboms(output):
     for name, digest in subjects.items():
         with tempfile.TemporaryDirectory() as temp:
             if name in document["files"]:
-                path = output / name
-                if name.startswith("brewlet_"):
-                    binary = Path(temp) / "brewlet"
-                    binary.write_bytes(members(path)["brewlet"][0])
-                    source = "file:" + str(binary)
-                elif name.endswith(".jar") and not name.endswith(("-sources.jar", "-javadoc.jar")):
-                    # Maven runtime dependencies are not shaded into the plugin JAR.
-                    import shutil
-                    shutil.copyfile(path, Path(temp) / name)
-                    classpath = (ROOT / "maven-plugin/target/runtime-classpath.txt").read_text().strip()
-                    for dependency in classpath.split(os.pathsep):
-                        item = Path(dependency)
-                        require(item.is_file(), "resolved Maven SBOM dependency missing")
-                        shutil.copyfile(item, Path(temp) / item.name)
-                    source = "dir:" + temp
-                else:
-                    source = "file:" + str(path)
-                args = []
+                source, args = scan_source(output / name, Path(temp)), []
             else:
                 component = name.removeprefix("image-")
                 if component in document["images"]:

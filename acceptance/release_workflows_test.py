@@ -47,6 +47,26 @@ class RoutingTests(unittest.TestCase):
         self.assertNotIn("contents: write", text.split("\n  publish:\n", 1)[0])
         self.assertNotIn("secrets.", text.split("\n  publish:\n", 1)[0])
 
+    def test_every_candidate_file_has_build_provenance(self):
+        import fnmatch
+        from scripts import release
+        builder = (ROOT / ".github/workflows/release-build.yml").read_text()
+        block = builder.split("          subject-path: |\n", 1)[1].split("      - name:", 1)[0]
+        patterns = [line.strip().removeprefix("dist/candidate/") for line in block.splitlines()]
+        for name in release.expected_files(release.policy()):
+            self.assertTrue(any(fnmatch.fnmatch(name, pattern) for pattern in patterns), name)
+
+    def test_candidate_requires_the_gradle_consumer_on_java_17_and_21(self):
+        builder = (ROOT / ".github/workflows/release-build.yml").read_text()
+        consumer = builder.split("\n  gradle-consumer:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('java: ["17", "21"]', consumer)
+        self.assertRegex(consumer, r"uses: gradle/actions/wrapper-validation@[0-9a-f]{40}\n")
+        self.assertLess(consumer.index("wrapper-validation@"), consumer.index("release.py smoke-gradle"))
+        validation = builder.split("\n  validation:\n", 1)[1]
+        self.assertIn("needs: [build, native-cli, maven-consumer, gradle-consumer]", validation)
+        self.assertIn("GRADLE: ${{ needs.gradle-consumer.result }}", validation)
+        self.assertIn('test "$GRADLE" = success', validation)
+
     def test_every_release_runs_the_python_real_node_e2e_on_both_architectures(self):
         import importlib.util
         import sys

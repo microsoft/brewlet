@@ -462,9 +462,10 @@ plugin does not understand framework packaging formats:
 
 The optional [Gradle plugin](gradle-plugin.md) packages the same classpath
 layout for Gradle projects: the `jar` task's output at `/app/app.jar` and the
-resolved `runtimeClasspath` at `/app/lib`. It does not support JPMS modules and
-is not published yet; apply it from a matching source checkout as an included
-build. Configure it in `build.gradle.kts`, then build and publish:
+resolved `runtimeClasspath` at `/app/lib`. Set its `module` property for a
+[modular application](gradle-plugin.md#modular-applications-jpms), which uses
+`/app/mods` and the module path instead. The plugin is not published yet; apply
+it from a matching source checkout as an included build. Configure it in `build.gradle.kts`, then build and publish:
 
 ```kotlin
 brewlet {

@@ -17,16 +17,25 @@ import java.util.jar.JarFile;
 import java.util.stream.Collectors;
 
 final class JavaProducer {
-    record Inputs(Path jar, List<Path> libraries, Path launch, String mainClass,
+    record Inputs(Path jar, List<Path> libraries, Path launch, String mainClass, String module,
                   List<String> command, List<String> args, String workingDir,
-                  List<ArtifactContract.Env> env) {}
-    record Prepared(Path launch, Path application, Path libraries) {}
+                  List<ArtifactContract.Env> env) {
+        boolean modular() {
+            return module != null && !module.isBlank();
+        }
+
+        String librariesTarget() {
+            return modular() ? "/app/mods" : "/app/lib";
+        }
+    }
+    record Prepared(Path launch, Path application, Path libraries, String librariesTarget) {}
 
     static Prepared prepare(Inputs inputs, Path output) throws IOException {
         Path application = stageApplication(inputs.jar(), output);
-        Path libraries = inputs.libraries().isEmpty() ? null : stageLibraries(inputs.libraries(), output);
+        Path libraries = inputs.libraries().isEmpty()
+                ? null : stageLibraries(inputs.libraries(), inputs.librariesTarget(), output);
         Path launch = inputs.launch() == null ? generateLaunch(inputs, output) : suppliedLaunch(inputs.launch());
-        return new Prepared(launch, application, libraries);
+        return new Prepared(launch, application, libraries, inputs.librariesTarget());
     }
 
     private static Path stageApplication(Path jar, Path output) throws IOException {
@@ -38,7 +47,7 @@ final class JavaProducer {
         return app;
     }
 
-    private static Path stageLibraries(List<Path> sources, Path output) throws IOException {
+    private static Path stageLibraries(List<Path> sources, String target, Path output) throws IOException {
         Path libraries = Files.createDirectory(output.resolve("libraries"));
         Map<String, Path> names = new HashMap<>();
         for (Path source : sources.stream()
@@ -47,7 +56,7 @@ final class JavaProducer {
             String name = source.getFileName().toString();
             Path previous = names.putIfAbsent(name, source);
             if (previous != null) {
-                throw new IOException("Duplicate library filename " + name + " in /app/lib: "
+                throw new IOException("Duplicate library filename " + name + " in " + target + ": "
                         + previous + " and " + source);
             }
             stage(source, libraries.resolve(name));
@@ -77,8 +86,40 @@ final class JavaProducer {
     }
 
     private static Path generateLaunch(Inputs inputs, Path output) throws IOException {
+        String mainClass = mainClass(inputs);
+        List<String> args = new ArrayList<>(inputs.args());
+        if (inputs.modular()) {
+            requireModulePathNames(inputs.libraries());
+            args.addAll(List.of("--module-path", "/app/app.jar:/app/mods", "--module",
+                    mainClass == null ? inputs.module() : inputs.module() + "/" + mainClass));
+        } else {
+            requireClasspathNames(inputs.libraries());
+            if (mainClass == null) {
+                throw new IOException("Set brewlet.mainClass, brewlet.module or brewlet.launch; the project JAR "
+                        + inputs.jar().getFileName() + " has no Main-Class manifest attribute");
+            }
+            args.addAll(List.of("--class-path", "/app/app.jar:/app/lib/*", mainClass));
+        }
+        Path launch = output.resolve("launch.json");
+        Files.writeString(launch, descriptor(inputs.command(), args, inputs.workingDir(), inputs.env()),
+                StandardCharsets.UTF_8);
+        ArtifactContract.parseLaunch(Files.readString(launch, StandardCharsets.UTF_8));
+        return launch;
+    }
+
+    /** Java silently ignores any file in a module path directory whose name does not end in lowercase .jar. */
+    private static void requireModulePathNames(List<Path> libraries) throws IOException {
+        for (Path library : libraries) {
+            if (!library.getFileName().toString().endsWith(".jar")) {
+                throw new IOException("Generated launch module path requires .jar library filenames: " + library
+                        + "; rename the file or set brewlet.launch to supply explicit arguments");
+            }
+        }
+    }
+
+    private static void requireClasspathNames(List<Path> libraries) throws IOException {
         // A Java classpath wildcard only matches files ending in .jar or .JAR.
-        for (Path library : inputs.libraries()) {
+        for (Path library : libraries) {
             String name = library.getFileName().toString();
             if (!name.endsWith(".jar") && !name.endsWith(".JAR")) {
                 throw new IOException("Generated launch classpath requires .jar or .JAR library filenames: "
@@ -90,15 +131,9 @@ final class JavaProducer {
                         + library + "; rename the file");
             }
         }
-        List<String> args = new ArrayList<>(inputs.args());
-        args.addAll(List.of("--class-path", "/app/app.jar:/app/lib/*", mainClass(inputs)));
-        Path launch = output.resolve("launch.json");
-        Files.writeString(launch, descriptor(inputs.command(), args, inputs.workingDir(), inputs.env()),
-                StandardCharsets.UTF_8);
-        ArtifactContract.parseLaunch(Files.readString(launch, StandardCharsets.UTF_8));
-        return launch;
     }
 
+    /** The configured main class, or else the one in the JAR's manifest; null when both are absent or blank. */
     private static String mainClass(Inputs inputs) throws IOException {
         String mainClass = inputs.mainClass();
         if (mainClass == null || mainClass.isBlank()) {
@@ -107,11 +142,7 @@ final class JavaProducer {
                         : jar.getManifest().getMainAttributes().getValue("Main-Class");
             }
         }
-        if (mainClass == null || mainClass.isBlank()) {
-            throw new IOException("Set brewlet.mainClass or brewlet.launch; the project JAR "
-                    + inputs.jar().getFileName() + " has no Main-Class manifest attribute");
-        }
-        return mainClass;
+        return mainClass == null || mainClass.isBlank() ? null : mainClass;
     }
 
     static List<String> command(String executable, String image, Path store,
@@ -124,7 +155,7 @@ final class JavaProducer {
         // Layer sources are relative to the staging directory, where the CLI runs: the CLI reads anything
         // before the first colon of a --layer value as a platform, so an absolute path must not reach it.
         if (prepared.libraries() != null) {
-            command.addAll(List.of("--layer", prepared.libraries().getFileName() + ":/app/lib"));
+            command.addAll(List.of("--layer", prepared.libraries().getFileName() + ":" + prepared.librariesTarget()));
         }
         command.addAll(List.of("--layer", prepared.application().getFileName() + ":/app"));
         return command;

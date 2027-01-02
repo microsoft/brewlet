@@ -38,6 +38,7 @@ commit `unknown` means the binary is not a release build.
 | Optional dashboard | `ghcr.io/microsoft/brewlet-dashboard:VERSION` | Linux amd64/arm64; available in releases that include the component |
 | Helm | `oci://ghcr.io/microsoft/charts/brewlet`, version `VERSION` | Matching CRDs and digest-pinned component images |
 | Optional Maven producer | `sh.brewlet:brewlet-maven-plugin:VERSION` | Java 17+; matching Brewlet CLI |
+| Optional Gradle producer | Built and verified with each candidate; not published to a plugin repository yet | Java 17+; matching Brewlet CLI |
 
 There are no Windows archives, floating GA/latest aliases, or supported Go
 library/module API. The `v1alpha1` Kubernetes API does not promise arbitrary
@@ -72,7 +73,8 @@ uses a source timestamp and excludes Javadoc wall-clock timestamps.
 The reusable `release-build.yml` workflow builds these outputs, checks
 packaging and generates SPDX project SBOMs. Native jobs execute the archived
 CLI on all four targets and sign their outcome records; a Maven consumer job
-resolves the exact plugin on Java 17 and 21. The build workflow never publishes
+resolves the exact plugin on Java 17 and 21, and a Gradle consumer job resolves
+the Gradle plugin from the candidate's files through its plugin marker. The build workflow never publishes
 a package or executes a node installation.
 
 To dry-run a release without publishing anything, dispatch
@@ -119,7 +121,8 @@ pinned fingerprint.
 
 ## Maintainers: cutting a release
 
-1. Update the version in `release.json`, `maven-plugin/pom.xml`, the chart
+1. Update the version in `release.json`, `maven-plugin/pom.xml`,
+   `gradle-plugin/build.gradle.kts`, the chart
    `version`/`appVersion`, image tags in `values.yaml`, the Java fixture and
    release-test expectations. Review transition metadata and documented
    coordinates. `make release-check` catches identity drift and runs the
@@ -140,7 +143,7 @@ The `release.yml` workflow then:
   the same one that runs weekly) for the tagged commit: every check, every
   CodeQL language and the Python real E2E on amd64 and arm64;
 - builds and verifies the candidate with `release-build.yml` (tests, legal
-  checks, reproducibility, SBOMs, provenance, native CLI and Maven consumer
+  checks, reproducibility, SBOMs, provenance, native CLI and Maven and Gradle consumer
   smoke tests);
 - only after Release Gate Tests and the candidate build both succeed, the `publish` job re-verifies the candidate, attestations, tag commit and
   owner policy **before** any credential is used, then signs the Maven bytes,

@@ -37,6 +37,7 @@ class BrewletExtensionTest {
         assertEquals(List.of(), brewlet.getPlatforms().getOrElse(List.of()));
         assertFalse(brewlet.getMainClass().isPresent());
         assertFalse(brewlet.getLaunch().isPresent());
+        assertFalse(brewlet.getModule().isPresent());
     }
 
     @Test void storeFollowsARelocatedBuildDirectory() {

@@ -13,6 +13,8 @@ import urllib.error
 import urllib.request
 import uuid
 
+from gradle_conformance import Gradle, GRADLE_PLUGIN
+
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = "docker.io/library/registry@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e"
@@ -26,6 +28,48 @@ def fetch(url, media_type=None):
     request = urllib.request.Request(url, headers={"Accept": media_type} if media_type else {})
     with urllib.request.urlopen(request, timeout=5) as response:
         return response.read()
+
+
+def require_loopback(host):
+    """The plugin has no --insecure option, and the CLI only uses HTTP by itself for loopback registries."""
+    if host not in ("localhost", "127.0.0.1", "::1"):
+        raise RuntimeError(f"the Gradle scenario cannot push to {host}: brewletPush reaches a plain HTTP registry "
+                           "only on loopback; run this check without --producer-registry-host")
+
+
+def gradle_scenario(executable, authority, base, work, environment):
+    """Build and push with the Gradle plugin; the registry must hold exactly the local layout's index."""
+    project = work / "gradle-project"
+    source = project / "src/main/java/example/Main.java"
+    source.parent.mkdir(parents=True)
+    source.write_text("package example;\n\npublic final class Main {\n"
+                      "    public static void main(String[] args) {}\n}\n")
+    (project / "settings.gradle.kts").write_text(
+        f'pluginManagement {{ includeBuild("{GRADLE_PLUGIN}") }}\nrootProject.name = "registry-fixture"\n')
+    (project / "build.gradle.kts").write_text(f"""plugins {{
+    java
+    id("sh.brewlet")
+}}
+
+brewlet {{
+    executable = "{executable}"
+    image = "{authority}/fixtures/gradle:v2"
+    platforms = listOf("linux/amd64", "linux/arm64")
+    mainClass = "example.Main"
+}}
+""")
+    def published():
+        return hashlib.sha256(fetch(base + "/fixtures/gradle/manifests/v2",
+                                    "application/vnd.oci.image.index.v1+json")).hexdigest()
+    with Gradle(work, environment) as gradle:
+        gradle.check(project, "brewletBuild", "brewletPush")
+        local = json.loads((project / "build/brewlet/oci/index.json").read_text())["manifests"]
+        assert len(local) == 1, "one local index expected"
+        digest = "sha256:" + published()
+        assert digest == local[0]["digest"], "published Gradle index differs from the local layout"
+        gradle.check(project, "brewletPush")
+        assert "sha256:" + published() == digest, "repeated Gradle publication changed the published digest"
+    return digest
 
 
 def main():
@@ -98,10 +142,13 @@ def main():
         output = command([executable, "inspect", reference, "--insecure", "--platform", "linux/amd64", "-o", "json"],
                          env=environment)
         assert "python3" in output and "launch" in output
+        require_loopback(args.producer_registry_host)
+        gradle_digest = gradle_scenario(executable, authority, base, work, environment)
         result = {
             "scope": "registry-producer-integration",
             "registryImage": REGISTRY,
             "imageDigest": "sha256:" + hashlib.sha256(index_bytes).hexdigest(),
+            "gradleImageDigest": gradle_digest,
             "outcome": "passed",
             "realNode": False,
         }

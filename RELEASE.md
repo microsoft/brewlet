@@ -35,7 +35,8 @@ or `-rc.N`. Choose the next version explicitly:
   the same-candidate entry's `sourceVersion` and `targetVersion` to match the
   candidate version; updating metadata alone does not prove a transition has
   been tested.
-- [ ] Update `maven-plugin/pom.xml`, the `version` and `appVersion` in
+- [ ] Update `maven-plugin/pom.xml`, the `version` in
+  `gradle-plugin/build.gradle.kts`, the `version` and `appVersion` in
   `kubernetes/charts/brewlet/Chart.yaml`, and all four component image tags in
   `kubernetes/charts/brewlet/values.yaml`.
 - [ ] Update the plugin version in
@@ -74,10 +75,11 @@ make test legal-check
 ```
 
 `release-check` validates release identity and runs the offline release tests.
-`test` runs Go tests with the race detector, Maven verification and the offline
-Python tests and ledger structure checks. `legal-check` verifies current
-redistribution notices and packaging; running `make test` first also builds
-the Maven artifact it inspects. See [CONTRIBUTING.md](CONTRIBUTING.md) for
+`test` runs Go tests with the race detector, Maven and Gradle plugin
+verification and the offline Python tests and ledger structure checks.
+`legal-check` verifies current redistribution notices and packaging; running
+`make test` first also builds the Maven artifact it inspects, and `legal-check`
+packages the Gradle plugin JAR itself. See [CONTRIBUTING.md](CONTRIBUTING.md) for
 development prerequisites.
 
 ## 2. Optionally check the candidate before tagging
@@ -147,12 +149,12 @@ are not success.
 
 | Required coverage | What runs |
 | --- | --- |
-| Unit and contract checks | Go race tests, Maven verification, offline Python tests and ledger structure checks; Linux cross-builds and redistribution checks |
-| Producer and registry integration | Python fixture and Maven producer checks, plus OCI registry publication and verification, on native Linux amd64 and arm64 |
+| Unit and contract checks | Go race tests, Maven and Gradle plugin verification, offline Python tests and ledger structure checks; Linux cross-builds and redistribution checks |
+| Producer and registry integration | Python fixture and Maven and Gradle producer checks, plus OCI registry publication and verification, on native Linux amd64 and arm64 |
 | Native Linux contracts | Overlay/kernel contract checks and `go vet` on both native architectures |
 | Kubernetes integration | Real kind-cluster Python E2E on native amd64 and arm64, including admission, execution, rotation, protected identity and cleanup |
 | Security analysis | CodeQL for Actions, C#, Go, Java/Kotlin, JavaScript/TypeScript and Python |
-| Candidate artifacts | Repeat-build comparison, package and legal inspection, SPDX SBOMs and provenance; native CLI archive identity smoke tests on Linux/macOS amd64/arm64; Maven plugin consumer conformance on Java 17 and 21 |
+| Candidate artifacts | Repeat-build comparison, package and legal inspection, SPDX SBOMs and provenance; native CLI archive identity smoke tests on Linux/macOS amd64/arm64; Maven plugin consumer conformance and a Gradle consumer build through the `plugins` block on Java 17 and 21 |
 
 The exact definitions are in
 [`release-gate-tests.yml`](.github/workflows/release-gate-tests.yml),
@@ -168,6 +170,11 @@ already-built Maven payloads, transfers the qualified images and chart to
 GHCR, submits the signed Maven bundle to Central, publishes the GitHub release,
 and independently fetches and verifies the published distributions. It does
 not rebuild the artifacts for publication.
+
+The Gradle plugin is built, attested and verified as part of the candidate,
+and its files are attached to the GitHub release with the other payloads. It is
+**not** published to a repository that Gradle can resolve: release assets are a
+flat list, not a Maven repository layout.
 
 Find the run for the tag in Actions, or list and watch it with the GitHub CLI:
 
@@ -199,7 +206,8 @@ Release Gate Tests.
 
 - [ ] Confirm the tag-triggered workflow completed successfully and that the
   GitHub release has the intended version, notes, prerelease/latest status and
-  assets, including CLI archives, checksums, candidate metadata, SBOMs and
+  assets, including CLI archives, the Gradle plugin's JARs, POMs and module
+  metadata, checksums, candidate metadata, SBOMs and
   attestations.
 - [ ] Confirm the versioned operator, admission, node-provisioner and dashboard
   images and Helm chart are available in GHCR, and the matching Maven plugin is

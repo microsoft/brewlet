@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build real fixture applications; optionally exercise the generic and Maven producers.
+"""Build real fixture applications; optionally exercise the generic, Maven and Gradle producers.
 
 Routine producer integration packages the Python fixture with the generic CLI and
-the Java fixture through the Maven producer. The Java, Node.js, .NET and PHP
+the Java fixture through the Maven and Gradle producers. The Java, Node.js, .NET and PHP
 fixtures are selectable with --languages and are exercised weekly by the
 language-e2e.yml workflow. This is host/producer integration, never a claim of
 node/runtime acceptance.
@@ -10,13 +10,13 @@ node/runtime acceptance.
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 import selectors
 import subprocess
+import sys
 import tempfile
 import urllib.request
 
@@ -214,7 +214,7 @@ def main():
                 run([brewlet, "inspect", f"fixtures/{language}:v2", "--store", layout])
             assert digests[0] == digests[1], f"{language}: nondeterministic packaging"
             evidence["images"][language] = digests[0]
-        # The Maven producer is a Java product component, so it always uses the Java fixture.
+        # The Maven and Gradle producers are Java product components, so they always use the Java fixture.
         if java is None:
             java = prepare_java(work)
         run(["mvn", "-B", "-q", "-f", ROOT / "maven-plugin/pom.xml", "install"])
@@ -226,11 +226,13 @@ def main():
              "-Dbrewlet.image=fixtures/java-maven:v2",
              "-Dbrewlet.platforms=linux/amd64,linux/arm64"])
         evidence["images"]["java-maven"] = image_target(work / "oci-java-maven")
-        spec = importlib.util.spec_from_file_location("maven_conformance", ROOT / "integration-tests/maven_conformance.py")
-        conformance = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(conformance)
-        evidence["mavenConformanceCases"] = conformance.run(
-            brewlet, java / "app/pom.xml", work, ROOT / "conformance/artifact-v1.json")
+        sys.path.insert(0, str(ROOT / "integration-tests"))
+        import gradle_conformance
+        import maven_conformance
+        fixtures = ROOT / "conformance/artifact-v1.json"
+        evidence["mavenConformanceCases"] = maven_conformance.run(brewlet, java / "app/pom.xml", work, fixtures)
+        evidence["images"]["java-gradle"], evidence["gradleConformanceCases"] = gradle_conformance.run(
+            brewlet, java / "app", work, fixtures, image_target)
         evidence["scope"] = "host-fixtures-and-producer-integration"
     (work / "result.json").write_text(json.dumps(evidence, indent=2) + "\n")
     print(f"Passed ({evidence['scope']}); NOT real-node acceptance")

@@ -22,6 +22,8 @@ import org.gradle.api.tasks.Internal;
 import org.gradle.api.tasks.Nested;
 import org.gradle.api.tasks.Optional;
 import org.gradle.api.tasks.OutputDirectory;
+import org.gradle.api.tasks.PathSensitive;
+import org.gradle.api.tasks.PathSensitivity;
 import org.gradle.api.tasks.TaskAction;
 import org.gradle.api.tasks.UntrackedTask;
 import org.gradle.process.ExecOperations;
@@ -29,9 +31,11 @@ import org.gradle.process.ExecOperations;
 @UntrackedTask(because = "The Brewlet CLI owns the OCI layout, which several images can share")
 public abstract class BrewletBuild extends DefaultTask {
     @InputFile
+    @PathSensitive(PathSensitivity.NONE)
     public abstract RegularFileProperty getJar();
 
     @InputFiles
+    @PathSensitive(PathSensitivity.NAME_ONLY)
     public abstract ConfigurableFileCollection getLibraries();
 
     // Image and platforms are required, but checked in the action to report the contract's reason code.
@@ -46,8 +50,13 @@ public abstract class BrewletBuild extends DefaultTask {
     @Optional
     public abstract Property<String> getMainClass();
 
+    @Input
+    @Optional
+    public abstract Property<String> getModule();
+
     @InputFile
     @Optional
+    @PathSensitive(PathSensitivity.NONE)
     public abstract RegularFileProperty getLaunch();
 
     @Input
@@ -91,8 +100,9 @@ public abstract class BrewletBuild extends DefaultTask {
                     .map(entry -> new ArtifactContract.Env(entry.getKey(), entry.getValue()))
                     .toList();
             JavaProducer.Prepared prepared = JavaProducer.prepare(new JavaProducer.Inputs(
-                    jar, libraries, launch, getMainClass().getOrNull(), getProcess().getCommand().get(),
-                    getProcess().getArgs().get(), getProcess().getWorkingDir().get(), env), output);
+                    jar, libraries, launch, getMainClass().getOrNull(), getModule().getOrNull(),
+                    getProcess().getCommand().get(), getProcess().getArgs().get(),
+                    getProcess().getWorkingDir().get(), env), output);
             List<String> command = JavaProducer.command(getExecutable().get(), image,
                     getStore().get().getAsFile().toPath(), platforms, prepared);
             Cli.run(getExecOperations(), getLogger(), getVerbose().get(), output.toFile(), command);
