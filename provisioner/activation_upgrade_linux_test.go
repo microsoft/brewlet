@@ -119,7 +119,7 @@ func TestFailedOwnedShimUpgradeWaitsForCRIOnRollbackUnit(t *testing.T) {
 		return nil
 	}
 	a.validateBaseline = func(ctx context.Context, waitForReady bool) error {
-		if err := (HostBaseline{HostRoot: a.HostRoot}).validate(ctx, waitForReady); err != nil {
+		if err := (HostBaseline{HostRoot: a.HostRoot, Layout: a.Layout}).validate(ctx, waitForReady); err != nil {
 			return err
 		}
 		hash, err := fileHash(a.binary())

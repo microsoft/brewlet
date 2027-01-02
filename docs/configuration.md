@@ -105,6 +105,7 @@ workload must also opt in on its controller metadata; see
 
 | Key | Type | Default | Valid values and constraints | Checked by |
 | --- | --- | --- | --- | --- |
+| `provisioner.containerdLayout` | string | `standard` | `standard` or `k3s`. The containerd paths and systemd unit on every node that Brewlet provisions. Use `k3s` for the containerd embedded in k3s; see the [node runbook](../provisioner/README.md). | Schema, operator, node worker |
 | `provisioner.gc.grace` | duration | `1h` | Positive duration. How long a node keeps a runtime generation that no Pod leases before collecting it. | Schema, operator, node worker |
 | `provisioner.gc.sweepInterval` | duration | `1m` | Positive duration. How often node workers collect unused runtime generations and cached layers. | Schema, operator, node worker |
 | `provisioner.profiles` | list of objects | `[]` | `NodeProfile`s for Helm to manage. Each entry has exactly `name` and `spec`, described below. | Schema, Template, API server, profile policy |

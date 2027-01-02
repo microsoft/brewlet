@@ -11,28 +11,42 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/microsoft/brewlet/pkg/node"
 	"github.com/pelletier/go-toml/v2"
 )
 
 // HostBaseline validates the effective host config rather than assuming that
 // editing a drop-in makes containerd consume it. Activation is an explicit
 // platform operation; this validator never restarts containerd speculatively.
-type HostBaseline struct{ HostRoot string }
+type HostBaseline struct {
+	HostRoot string
+	Layout   node.HostLayout
+}
 
 func (b HostBaseline) Validate(ctx context.Context) error {
 	return b.validate(ctx, false)
 }
 
-func (b HostBaseline) validate(ctx context.Context, waitForReady bool) error {
-	cmd := exec.CommandContext(ctx, "nsenter", "--mount="+b.HostRoot+"/proc/1/ns/mnt", "--root="+b.HostRoot+"/proc/1/root", "--wd=/", "--", "containerd", "config", "dump")
+// effectiveConfig returns the host's containerd config with all imports merged.
+func (b HostBaseline) effectiveConfig(ctx context.Context) ([]byte, error) {
+	args := []string{"--mount=" + b.HostRoot + "/proc/1/ns/mnt", "--root=" + b.HostRoot + "/proc/1/root", "--wd=/", "--"}
+	cmd := exec.CommandContext(ctx, "nsenter", append(args, b.Layout.ConfigDump...)...)
 	output, err := cmd.Output()
 	if err != nil {
-		return fmt.Errorf("containerd effective config validation: %w", err)
+		return nil, fmt.Errorf("containerd effective config validation: %w", err)
+	}
+	return output, nil
+}
+
+func (b HostBaseline) validate(ctx context.Context, waitForReady bool) error {
+	output, err := b.effectiveConfig(ctx)
+	if err != nil {
+		return err
 	}
 	if err := validateEffectiveConfig(output); err != nil {
 		return err
 	}
-	live, err := hostCRIStatus(ctx, b.HostRoot, true, waitForReady)
+	live, err := hostCRIStatus(ctx, b.HostRoot, b.Layout, true, waitForReady)
 	if err != nil {
 		return fmt.Errorf("running CRI handler validation: %w", err)
 	}

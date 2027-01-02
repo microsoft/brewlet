@@ -16,15 +16,19 @@ type TaskMounts struct {
 }
 
 func (m TaskMounts) Validate(namespace, task string) error {
+	layout := StandardLayout
+	if strings.HasPrefix(m.Bundle, K3sLayout.State+"/") {
+		layout = K3sLayout
+	}
 	if namespace == "" || namespace == "." || namespace == ".." || strings.ContainsAny(namespace, "/\\\x00 \t\n,:") || !uidPattern.MatchString(task) ||
-		m.Bundle != filepath.Join("/run/containerd/io.containerd.runtime.v2.task", namespace, task) {
+		m.Bundle != filepath.Join(layout.State, "io.containerd.runtime.v2.task", namespace, task) {
 		return fmt.Errorf("canonical task-bound containerd bundle required")
 	}
 	base := filepath.Dir(m.Upper)
 	id := filepath.Base(base)
 	number, err := strconv.ParseUint(id, 10, 64)
 	if err != nil || number == 0 || strconv.FormatUint(number, 10) != id ||
-		base != filepath.Join("/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots", id) ||
+		base != filepath.Join(layout.Root, "io.containerd.snapshotter.v1.overlayfs/snapshots", id) ||
 		m.Upper != filepath.Join(base, "fs") || m.Work != filepath.Join(base, "work") {
 		return fmt.Errorf("canonical managed containerd snapshot upper/work required")
 	}

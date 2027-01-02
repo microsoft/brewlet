@@ -41,6 +41,23 @@ func TestTaskMountScopeRejectsUnboundOrAmbiguousProvenance(t *testing.T) {
 	}
 }
 
+func TestTaskMountScopeAcceptsK3sOnlyWithinOneLayout(t *testing.T) {
+	standard := testTaskMounts("task-one")
+	snapshot := "/var/lib/rancher/k3s/agent/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/42"
+	k3s := TaskMounts{Bundle: "/run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io/task-one", Upper: snapshot + "/fs", Work: snapshot + "/work"}
+	if err := k3s.Validate("k8s.io", "task-one"); err != nil {
+		t.Fatal(err)
+	}
+	for _, mixed := range []TaskMounts{
+		{Bundle: k3s.Bundle, Upper: standard.Upper, Work: standard.Work},
+		{Bundle: standard.Bundle, Upper: k3s.Upper, Work: k3s.Work},
+	} {
+		if mixed.Validate("k8s.io", "task-one") == nil {
+			t.Fatal("mixed containerd layouts accepted", mixed)
+		}
+	}
+}
+
 func TestPendingCreateLeaseScopeIsAtomicImmutableAndRecoveredOnlyAfterGuard(t *testing.T) {
 	store := testStore(t)
 	ctx := context.Background()

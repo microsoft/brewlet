@@ -42,6 +42,10 @@ kubectl wait --for=delete nodeprofile/<profile> --timeout=10m
 For profiles created through `provisioner.profiles`, remove them from your Helm
 values and upgrade the release.
 
+With several k3s servers, remove one profile at a time and wait for its server
+to be `Ready` again before the next; see the
+[node runbook](../provisioner/README.md).
+
 On each node, the worker removes the installed runtimes once no container uses
 them, reverses the containerd configuration it changed and removes the shim it
 installed. It then stops, and the profile's finalizer is released. If the

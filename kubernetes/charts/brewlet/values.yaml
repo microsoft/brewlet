@@ -16,6 +16,8 @@ runtimeClass:
     memory: "64Mi"
 provisioner:
   image: ghcr.io/microsoft/brewlet-node-provisioner:0.14.6
+  # Use k3s when nodes run the containerd embedded in k3s.
+  containerdLayout: standard
   profiles: []
   gc:
     grace: 1h

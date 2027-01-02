@@ -14,6 +14,7 @@ import (
 	api "github.com/microsoft/brewlet/kubernetes/api/v1alpha1"
 	"github.com/microsoft/brewlet/kubernetes/policy"
 	"github.com/microsoft/brewlet/pkg/control"
+	"github.com/microsoft/brewlet/pkg/node"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -35,6 +36,7 @@ type ProfileReconciler struct {
 	WorkerImage        string
 	AllowedMirrorHosts []string
 	NodeMetricsAddress string
+	ContainerdLayout   string
 	GCGrace            time.Duration
 	GCSweepInterval    time.Duration
 	Recorder           record.EventRecorder
@@ -641,9 +643,16 @@ func (r *ProfileReconciler) ensureWorker(ctx context.Context, p *api.NodeProfile
 	if r.NodeMetricsAddress != "" {
 		desired.Template.Spec.Containers[0].Env = append(desired.Template.Spec.Containers[0].Env, corev1.EnvVar{Name: "BREWLET_METRICS_ADDRESS", Value: r.NodeMetricsAddress})
 	}
-	for _, path := range []string{"/var/lib/containerd", "/run/containerd"} {
+	layout, err := node.LayoutByName(r.ContainerdLayout)
+	if err != nil {
+		return err
+	}
+	if layout.Name != node.StandardLayout.Name {
+		desired.Template.Spec.Containers[0].Env = append(desired.Template.Spec.Containers[0].Env, corev1.EnvVar{Name: "BREWLET_CONTAINERD_LAYOUT", Value: layout.Name})
+	}
+	for _, path := range []string{layout.Root, layout.State} {
 		name := "containerd-root"
-		if path == "/run/containerd" {
+		if path == layout.State {
 			name = "containerd-run"
 		}
 		desired.Template.Spec.Containers[0].VolumeMounts = append(desired.Template.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{Name: name, MountPath: path, MountPropagation: propagationPtr(corev1.MountPropagationBidirectional)})

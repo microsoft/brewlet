@@ -66,7 +66,7 @@ Releases publish matching operator/admission and provisioner images; see
 use a clean checkout without credentials or private work directories in the
 Docker build context. The host must supply containerd 2.x with CRI,
 systemd/systemctl, cgroup v2 and the supported overlayfs layout. The default
-containerd socket is currently required.
+containerd socket is required, except with the k3s containerd layout.
 
 ```sh
 docker build -f kubernetes/Dockerfile \

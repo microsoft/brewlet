@@ -107,6 +107,26 @@ provisioner queries CRI directly and does not require host `crictl`. Unmanaged
 shim binaries/handlers are not adopted, and external changes block reversal
 rather than being overwritten. Both image bases are digest-pinned.
 
+With `provisioner.containerdLayout=k3s`, the worker uses the containerd embedded
+in k3s in place of the default paths below. One release uses one layout.
+
+* k3s regenerates `config.toml` at every start, so the handler goes into
+  `config-v3.toml.d/50-brewlet.toml`. The generated config must be version 3 and
+  import that directory, as k3s v1.33.10, v1.34.6, v1.35.3 and v1.36.0 or later
+  do; other hosts are refused before anything changes.
+* `containerdRestart: none` is not supported.
+* The worker restarts the active `k3s` or `k3s-agent` unit. On a server this
+  briefly interrupts the Kubernetes API. Workers activate nodes in parallel, so
+  with several servers use one `NodeProfile` per server and wait for each to be
+  `Ready`; restarting them together can lose etcd quorum.
+* Removing a profile restarts k3s too, and `helm uninstall` removes all profiles
+  at once. With several servers, first delete the profiles one at a time and wait
+  for each to be gone and its server `Ready`. Do not change the worker image on
+  several servers in place: a failed shim update also restarts k3s.
+* That unit also runs the kubelet, which re-admits every Pod when it returns. A
+  node therefore keeps its readiness label for about two minutes while the unit
+  is down, so that running workloads are not rejected.
+
 The operator mounts the node at `/host`, plus `/var/lib/containerd` and
 `/run/containerd` at their original paths. The default containerd socket and
 `overlayfs` snapshotter are currently required. Host inventory lives under
@@ -328,8 +348,8 @@ This is not yet a complete node-runtime acceptance implementation:
   read-only root and `/app`, a writable volume absent from packaged layers,
   runtime PATH/HOME, and no capabilities/privilege escalation. Upgrade,
   rollback, and reversal still need the full live acceptance suite. Systemd
-  hosts with conventional config/socket paths are required.
-* Custom containerd roots, sockets and snapshotters remain unsupported.
+  hosts with conventional or k3s config/socket paths are required.
+* Other containerd roots and sockets, and custom snapshotters, remain unsupported.
   Normalized platform declarations, strict variants and current known-pool
   architecture coverage are implemented; full live multi-architecture coverage
   still requires real Nodes of those architectures.

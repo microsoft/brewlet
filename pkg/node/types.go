@@ -239,6 +239,8 @@ type EvidenceRequest struct {
 	AllRuntime bool   `json:"allRuntime"`
 	Lease      Lease  `json:"lease"`
 	Path       string `json:"path,omitempty"`
+	// Layout is omitted on standard hosts, so older installed shims accept the request.
+	Layout string `json:"layout,omitempty"`
 }
 type EvidenceResponse struct {
 	Gone  bool   `json:"gone"`

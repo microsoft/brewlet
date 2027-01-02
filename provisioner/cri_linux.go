@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/microsoft/brewlet/pkg/node"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
@@ -17,8 +18,8 @@ import (
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
-func hostCRIStatus(ctx context.Context, hostRoot string, verbose, waitForReady bool) (*runtimeapi.StatusResponse, error) {
-	socket := filepath.Join(hostRoot, "run/containerd/containerd.sock")
+func hostCRIStatus(ctx context.Context, hostRoot string, layout node.HostLayout, verbose, waitForReady bool) (*runtimeapi.StatusResponse, error) {
+	socket := filepath.Join(hostRoot, layout.Socket())
 	callCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	options := []grpc.DialOption{
@@ -50,6 +51,9 @@ func hostCRIStatus(ctx context.Context, hostRoot string, verbose, waitForReady b
 			return response, nil
 		}
 		if !waitForReady {
+			if layout.RestartsKubelet() && status.Code(err) == codes.Unavailable {
+				err = fmt.Errorf("%w: %w", errHostRestarting, err)
+			}
 			return nil, fmt.Errorf("host CRI status at %s: %w", socket, err)
 		}
 		// WaitForReady covers the connection, but containerd can serve RPCs

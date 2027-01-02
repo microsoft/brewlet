@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/microsoft/brewlet/pkg/node"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -104,14 +105,14 @@ func shortCRIRoot(t *testing.T) string {
 func TestHostCRIStatusUsesUnixSocketAndHonorsFailures(t *testing.T) {
 	root := shortCRIRoot(t)
 	fake := startFakeCRI(t, root)
-	response, err := hostCRIStatus(context.Background(), root, true, false)
+	response, err := hostCRIStatus(context.Background(), root, node.StandardLayout, true, false)
 	if err != nil || response.Info["config"] != validCRIConfig {
 		t.Fatalf("verbose CRI status: %v, %v", response, err)
 	}
 	fake.mu.Lock()
 	fake.failAt[2] = codes.Unavailable
 	fake.mu.Unlock()
-	if _, err := hostCRIStatus(context.Background(), root, false, false); status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "injected CRI failure") {
+	if _, err := hostCRIStatus(context.Background(), root, node.StandardLayout, false, false); status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "injected CRI failure") {
 		t.Fatalf("CRI RPC failure not surfaced: %v", err)
 	}
 	fake.mu.Lock()
@@ -119,18 +120,18 @@ func TestHostCRIStatusUsesUnixSocketAndHonorsFailures(t *testing.T) {
 	fake.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := hostCRIStatus(ctx, root, true, false); status.Code(err) != codes.DeadlineExceeded {
+	if _, err := hostCRIStatus(ctx, root, node.StandardLayout, true, false); status.Code(err) != codes.DeadlineExceeded {
 		t.Fatalf("CRI deadline not honored: %v", err)
 	}
 	cancelled, cancelNow := context.WithCancel(context.Background())
 	cancelNow()
 	missing := shortCRIRoot(t)
-	if _, err := hostCRIStatus(cancelled, missing, false, true); status.Code(err) != codes.Canceled {
+	if _, err := hostCRIStatus(cancelled, missing, node.StandardLayout, false, true); status.Code(err) != codes.Canceled {
 		t.Fatalf("CRI cancellation not honored: %v", err)
 	}
 	failFast, cancelFailFast := context.WithTimeout(context.Background(), time.Second)
 	defer cancelFailFast()
-	if _, err := hostCRIStatus(failFast, missing, false, false); status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "containerd.sock") {
+	if _, err := hostCRIStatus(failFast, missing, node.StandardLayout, false, false); status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "containerd.sock") {
 		t.Fatalf("missing socket not reported: %v", err)
 	}
 }
@@ -146,7 +147,7 @@ func TestHostCRIStatusWaitsForPluginAfterRestart(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	response, err := hostCRIStatus(ctx, root, true, true)
+	response, err := hostCRIStatus(ctx, root, node.StandardLayout, true, true)
 	if err != nil || response.Info["config"] != validCRIConfig {
 		t.Fatalf("verbose status after plugin startup: %v, %v", response, err)
 	}
@@ -166,7 +167,7 @@ func TestHostCRIStatusBoundsPluginWait(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
-	_, err := hostCRIStatus(ctx, root, false, true)
+	_, err := hostCRIStatus(ctx, root, node.StandardLayout, false, true)
 	if status.Code(err) != codes.DeadlineExceeded || !strings.Contains(err.Error(), "after containerd restart") {
 		t.Fatalf("expected a bounded post-restart CRI error: %v", err)
 	}
@@ -199,7 +200,7 @@ func TestHostCRIStatusPreservesLastStatusWhenRPCIsInterrupted(t *testing.T) {
 				defer cancel()
 				done := make(chan error, 1)
 				go func() {
-					_, err := hostCRIStatus(ctx, root, false, true)
+					_, err := hostCRIStatus(ctx, root, node.StandardLayout, false, true)
 					done <- err
 				}()
 				select {
@@ -235,7 +236,7 @@ func TestHostCRIStatusPreservesLastStatusWhenRPCStopsBeforeContext(t *testing.T)
 
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			_, err := hostCRIStatus(ctx, root, false, true)
+			_, err := hostCRIStatus(ctx, root, node.StandardLayout, false, true)
 			if ctx.Err() != nil || status.Code(err) != code || !strings.Contains(err.Error(), "last status:") || !strings.Contains(err.Error(), "RuntimeReady=false") {
 				t.Fatalf("expected %v with last status while context is active, got %v (context: %v)", code, err, ctx.Err())
 			}
@@ -259,7 +260,7 @@ func TestHostCRIStatusWaitsForLateSocketAcrossReconnects(t *testing.T) {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	response, err := hostCRIStatus(ctx, root, false, true)
+	response, err := hostCRIStatus(ctx, root, node.StandardLayout, false, true)
 	server := <-started
 	if server.err != nil {
 		t.Fatal(server.err)

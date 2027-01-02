@@ -59,6 +59,11 @@ directory, `/etc/containerd/certs.d`:
    at most 64 KiB, with no group or other permissions (for example mode `0600`).
    Credentials under `_default` are never used.
 
+With `provisioner.containerdLayout=k3s`, the hosts directory is
+`/var/lib/rancher/k3s/agent/etc/containerd/certs.d`. k3s replaces the directory
+of every registry configured in its `registries.yaml` at each start, so do not
+also configure a registry there if it needs `credentials.json`.
+
 Credentials are sent only to the registry's own HTTPS origin. Do not distribute
 registry credentials through application environment variables.
 

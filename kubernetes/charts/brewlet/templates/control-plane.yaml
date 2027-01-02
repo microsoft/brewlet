@@ -161,6 +161,7 @@ spec:
           args:
             - --namespace={{ .Release.Namespace }}
             - --worker-image={{ .Values.provisioner.image }}
+            - --containerd-layout={{ .Values.provisioner.containerdLayout }}
             - --allowed-source-mirror-hosts={{ join "," .Values.security.allowedSourceMirrorHosts }}
             - --node-progress-deadline={{ .Values.operator.rotationRestarts.nodeProgressDeadline }}
             - --gc-grace={{ .Values.provisioner.gc.grace }}

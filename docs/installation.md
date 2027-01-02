@@ -14,10 +14,13 @@ coordinates and artifact verification.
 Nodes that will run Brewlet workloads need:
 
 - Linux with cgroup v2 and systemd/systemctl
-- containerd 2.x on its default socket, using the overlayfs snapshotter
+- containerd 2.x on its default socket, using the overlayfs snapshotter, or the
+  containerd embedded in k3s with `provisioner.containerdLayout=k3s`
 - runc and a functioning containerd CRI service
 
 See [the node runbook](../provisioner/README.md) for the exact requirements.
+On k3s, read its k3s section first: provisioning restarts k3s itself, and
+several servers must be provisioned one at a time.
 
 Provisioning is privileged and modifies node configuration, so Brewlet only
 touches node pools you name in a `NodeProfile`. It does not adopt unmanaged

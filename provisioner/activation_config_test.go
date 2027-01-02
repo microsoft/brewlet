@@ -128,3 +128,21 @@ runtime_type = "unmanaged"
 		t.Fatal("unmanaged legacy handler was silently adopted")
 	}
 }
+
+func TestRuntimeDropInHoldsOnlyBrewletSettings(t *testing.T) {
+	out, err := runtimeDropIn([]byte("version = 3\nimports = ['/k3s/*.toml']\nroot = '/k3s'\n[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc]\nruntime_type = 'io.containerd.runc.v2'\n[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]\nSystemdCgroup = true\n"), "/k3s/50-brewlet.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := toml.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	runtimes := configAt(got, "plugins", splitCRIPlugin, "containerd", "runtimes")
+	if got["root"] != nil || len(runtimes) != 1 || configAt(runtimes, "brewlet", "options")["SystemdCgroup"] != true {
+		t.Fatalf("unexpected drop-in:\n%s", out)
+	}
+	if err := validateEffectiveConfig(out); err != nil {
+		t.Fatal(err)
+	}
+}

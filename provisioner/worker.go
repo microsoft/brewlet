@@ -35,6 +35,14 @@ type Activation interface {
 	Ensure(context.Context, string, func(context.Context) error) error
 	Restore(context.Context, func(context.Context) error) error
 }
+
+// errHostRestarting marks a failed check on a host whose containerd and kubelet
+// share a service that is down or still starting.
+var errHostRestarting = errors.New("host service is restarting")
+
+// hostRestartGrace bounds how long a restarting host stays advertised.
+const hostRestartGrace = 2 * time.Minute
+
 type Worker struct {
 	Client                 client.Client
 	Reader                 client.Reader
@@ -58,6 +66,7 @@ type Worker struct {
 	GCSweepInterval        time.Duration
 	Platforms              RuntimePlatformValidator
 	platformProofs         map[string]string
+	hostDownSince          time.Time
 }
 
 func (w *Worker) check(ctx context.Context) (*control.Snapshot, error) {
@@ -156,6 +165,21 @@ func (w *Worker) withholdBaseline(ctx context.Context) error {
 	return err
 }
 
+// withholdAfterHostFailure keeps a restarting host advertised for a short grace
+// period. Its kubelet re-admits every pod when it returns, so withdrawing the
+// label that RuntimeClass selects on would stop healthy workloads.
+func (w *Worker) withholdAfterHostFailure(ctx context.Context, err error) error {
+	if errors.Is(err, errHostRestarting) {
+		if w.hostDownSince.IsZero() {
+			w.hostDownSince = time.Now()
+		}
+		if time.Since(w.hostDownSince) < hostRestartGrace {
+			return nil
+		}
+	}
+	return w.withholdBaseline(ctx)
+}
+
 // Reconcile runs synchronously; retargeting/deletion cancellation joins this
 // loop before the exclusive writer lock can pass to any successor.
 func (w *Worker) Reconcile(ctx context.Context) error {
@@ -209,12 +233,13 @@ func (w *Worker) Reconcile(ctx context.Context) error {
 		}
 		fence := func(ctx context.Context) error { _, err := w.check(ctx); return err }
 		if err := w.Activation.Ensure(ctx, s.Spec.Rollout.RestartPolicy(), fence); err != nil {
-			return errors.Join(err, w.withholdBaseline(ctx))
+			return errors.Join(err, w.withholdAfterHostFailure(ctx, err))
 		}
 	}
 	if err := w.Baseline.Validate(ctx); err != nil {
-		return errors.Join(err, w.withholdBaseline(ctx))
+		return errors.Join(err, w.withholdAfterHostFailure(ctx, err))
 	}
+	w.hostDownSince = time.Time{}
 	if _, err = w.check(ctx); err != nil {
 		return err
 	}

@@ -1520,7 +1520,9 @@ Use mutable real-node labels with simulation-only templates where supported,
 or use `Eager` on a provider that requires pinned capability labels.
 
 On provisioning failure, invalidation, revocation, retirement, or quarantine,
-the authorized controller/worker first attempts capability withdrawal. If
+the authorized controller/worker first attempts capability withdrawal. On hosts
+where one service runs both containerd and the kubelet, a worker MAY defer
+withdrawal for a two-minute grace period while that service restarts. If
 provider admission refuses label removal, it MUST apply and read back the
 node-wide startup taint, retain the pinned labels, and report the refusal and
 broader fence. Conflicts or Node replacement require a fresh UID/ownership

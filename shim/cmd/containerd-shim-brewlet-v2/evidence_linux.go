@@ -19,7 +19,11 @@ func evidenceMain() error {
 	if err := decoder.Decode(&request); err != nil {
 		return err
 	}
-	c, err := client.New("/run/containerd/containerd.sock")
+	layout, err := node.LayoutByName(request.Layout)
+	if err != nil {
+		return err
+	}
+	c, err := client.New(layout.Socket())
 	if err != nil {
 		return err
 	}

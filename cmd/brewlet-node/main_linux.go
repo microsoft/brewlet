@@ -101,25 +101,29 @@ func run() error {
 	if _, err := control.Check(ctx, c, a); err != nil {
 		return err
 	}
-	cd, err := containerd.New(host + "/run/containerd/containerd.sock")
+	layout, err := node.LayoutByName(os.Getenv("BREWLET_CONTAINERD_LAYOUT"))
+	if err != nil {
+		return err
+	}
+	cd, err := containerd.New(host + layout.Socket())
 	if err != nil {
 		return err
 	}
 	defer cd.Close()
 	ctx = namespaces.WithNamespace(ctx, "k8s.io")
-	installer := &provisioner.ContainerdInstaller{Client: cd, Snapshotter: "overlayfs", RegistryHostsDir: host + "/etc/containerd/certs.d"}
+	installer := &provisioner.ContainerdInstaller{Client: cd, Snapshotter: "overlayfs", RegistryHostsDir: host + layout.RegistryHosts}
 	installer.ProfileUID = string(a.ProfileUID)
 	installer.NodeUID = string(a.NodeUID)
 	installer.ProfileGeneration = a.Generation
 	installer.Fence = func(ctx context.Context) error { _, err := control.Check(ctx, c, a); return err }
-	evidence := provisioner.HostEvidence{HostRoot: host, Client: cd}
+	evidence := provisioner.HostEvidence{HostRoot: host, Layout: layout, Client: cd}
 	if a.Mode == "cleanup" {
 		// A prior cleanup may already have removed the installed shim.
 		evidence.FallbackBinary = "/containerd-shim-brewlet-v2"
 	}
 	installer.MountEvidence = evidence
-	worker := &provisioner.Worker{Client: c, Reader: c, Authority: a, Store: store, Installer: installer, Baseline: provisioner.HostBaseline{HostRoot: host}}
-	worker.Activation = provisioner.HostActivation{HostRoot: host, InventoryRoot: store.Root, SourceBinary: "/containerd-shim-brewlet-v2", ProfileUID: string(a.ProfileUID), NodeUID: string(a.NodeUID)}
+	worker := &provisioner.Worker{Client: c, Reader: c, Authority: a, Store: store, Installer: installer, Baseline: provisioner.HostBaseline{HostRoot: host, Layout: layout}}
+	worker.Activation = provisioner.HostActivation{HostRoot: host, Layout: layout, InventoryRoot: store.Root, SourceBinary: "/containerd-shim-brewlet-v2", ProfileUID: string(a.ProfileUID), NodeUID: string(a.NodeUID)}
 	worker.Evidence = evidence
 	worker.Tasks = cd
 	worker.GCGrace, err = productionDuration("BREWLET_GC_GRACE", time.Hour)

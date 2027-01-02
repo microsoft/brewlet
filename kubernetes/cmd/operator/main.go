@@ -14,6 +14,7 @@ import (
 	"github.com/go-logr/logr"
 	api "github.com/microsoft/brewlet/kubernetes/api/v1alpha1"
 	"github.com/microsoft/brewlet/kubernetes/internal/controller"
+	"github.com/microsoft/brewlet/pkg/node"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -26,7 +27,7 @@ import (
 
 func main() {
 	ctrl.SetLogger(logr.FromSlogHandler(slog.NewJSONHandler(os.Stderr, nil)))
-	var namespace, image, hosts, metricsAddr, health, nodeMetrics, restartNamespaces string
+	var namespace, image, hosts, metricsAddr, health, nodeMetrics, restartNamespaces, containerdLayout string
 	var leader, restarts, cleanup bool
 	var release string
 	var timeout int
@@ -51,7 +52,12 @@ func main() {
 	flag.DurationVar(&nodeDeadline, "node-progress-deadline", 10*time.Minute, "rotation node progress deadline before confirmed quarantine")
 	flag.DurationVar(&gcGrace, "gc-grace", time.Hour, "node unleased runtime generation collection grace")
 	flag.DurationVar(&gcSweep, "gc-sweep-interval", time.Minute, "node runtime/cache collection sweep interval")
+	flag.StringVar(&containerdLayout, "containerd-layout", "standard", "node containerd layout: standard or k3s")
 	flag.Parse()
+	if _, err := node.LayoutByName(containerdLayout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	if gcGrace <= 0 || gcSweep <= 0 {
 		fmt.Fprintln(os.Stderr, "gc-grace and gc-sweep-interval must be positive")
 		os.Exit(1)
@@ -106,7 +112,7 @@ func main() {
 	if metricsAddr != "0" {
 		metricregistry.Registry.MustRegister(controller.NewRuntimeMetrics(m.GetAPIReader()))
 	}
-	must((&controller.ProfileReconciler{Client: m.GetClient(), Reader: m.GetAPIReader(), Namespace: namespace, WorkerImage: image, AllowedMirrorHosts: allowed, Recorder: m.GetEventRecorderFor("brewlet-nodeprofile"), NodeMetricsAddress: nodeMetrics, GCGrace: gcGrace, GCSweepInterval: gcSweep}).SetupWithManager(m))
+	must((&controller.ProfileReconciler{Client: m.GetClient(), Reader: m.GetAPIReader(), Namespace: namespace, WorkerImage: image, AllowedMirrorHosts: allowed, Recorder: m.GetEventRecorderFor("brewlet-nodeprofile"), NodeMetricsAddress: nodeMetrics, ContainerdLayout: containerdLayout, GCGrace: gcGrace, GCSweepInterval: gcSweep}).SetupWithManager(m))
 	runtimeReconciler := &controller.RuntimeReconciler{Client: m.GetClient(), Reader: m.GetAPIReader(), NodeProgressDeadline: nodeDeadline, AllowedMirrorHosts: allowed, Recorder: m.GetEventRecorderFor("brewlet-runtime")}
 	if restarts {
 		global := &controller.RestartLeadership{Config: m.GetConfig()}

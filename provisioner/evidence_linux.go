@@ -23,6 +23,7 @@ var evidenceCommand = exec.CommandContext
 // namespace, without weakening the collector's namespace checks.
 type HostEvidence struct {
 	HostRoot       string
+	Layout         node.HostLayout
 	Client         *client.Client
 	FallbackBinary string
 }
@@ -47,6 +48,9 @@ func (e HostEvidence) query(ctx context.Context, request node.EvidenceRequest) (
 			return false, err
 		}
 		binary = "/proc/self/fd/3"
+	}
+	if e.Layout.Name != node.StandardLayout.Name {
+		request.Layout = e.Layout.Name
 	}
 	data, err := json.Marshal(request)
 	if err != nil {
